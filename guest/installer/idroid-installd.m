@@ -915,6 +915,38 @@ static void openIosApp(NSString *bundleId) {
   BOOL ok = [ws respondsToSelector:@selector(openApplicationWithBundleID:)] && [ws openApplicationWithBundleID:bundleId];
   openIosAppLog([NSString stringWithFormat:@"%@ openApplication=%d ws=%@", bundleId, ok, ws]);
   if (ok) return;
+  // Fallback: open the app's own URL scheme, the way a tapped link would (the same
+  // sensitive-URL path the quick actions use for Settings pages).
+  LSApplicationProxy *proxy = [NSClassFromString(@"LSApplicationProxy") applicationProxyForIdentifier:bundleId];
+  NSString *plistPath = [proxy.bundleURL.path stringByAppendingPathComponent:@"Info.plist"];
+  NSDictionary *info = plistPath.length ? [NSDictionary dictionaryWithContentsOfFile:plistPath] : nil;
+  NSString *scheme = nil, *privateScheme = nil;
+  for (id type in info[@"CFBundleURLTypes"]) {
+    id schemes = [type objectForKey:@"CFBundleURLSchemes"];
+    if (![schemes isKindOfClass:NSArray.class]) continue;
+    for (id s in schemes) {
+      if (![s isKindOfClass:NSString.class] || ![(NSString *)s length]) continue;
+      // Public schemes (maps://) cold-launch the app; x- private ones (x-maps-reopen://)
+      // only bring a running instance forward, so they are the fallback, not the first pick.
+      if ([(NSString *)s hasPrefix:@"x-"] || [(NSString *)s hasPrefix:@"X-"]) { if (!privateScheme) privateScheme = s; }
+      else if (!scheme) scheme = s;
+    }
+    if (scheme.length) break;
+  }
+  if (!scheme.length) scheme = privateScheme;
+  BOOL urlOk = NO;
+  if (scheme.length) {
+    NSURL *url = [NSURL URLWithString:[scheme stringByAppendingString:@"://"]];
+    urlOk = [ws respondsToSelector:@selector(openSensitiveURL:withOptions:)]
+        && [ws openSensitiveURL:url withOptions:@{}];
+    if (!urlOk) {
+      void *framework = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
+      Boolean (*openSensitiveURL)(CFURLRef, Boolean) = framework ? dlsym(framework, "SBSOpenSensitiveURLAndUnlock") : NULL;
+      if (openSensitiveURL) { openSensitiveURL((__bridge CFURLRef)url, false); urlOk = YES; }
+    }
+  }
+  openIosAppLog([NSString stringWithFormat:@"%@ openURL scheme=%@ ok=%d", bundleId, scheme, urlOk]);
+  if (urlOk) return;
   // Direct spawn fallback: FrontBoard's scene host is up in slim/display, and an app
   // process connects to backboardd itself at startup. Spawn it once per bundle (the
   // Android side retries the FIFO command for minutes; respawning would stack copies),
@@ -979,37 +1011,6 @@ static void openIosApp(NSString *bundleId) {
       openIosAppLog([NSString stringWithFormat:@"%@ directSpawn exception %@ %@", bundleId, e.name, e.reason]);
     }
   }
-  // Fallback: open the app's own URL scheme, the way a tapped link would (the same
-  // sensitive-URL path the quick actions use for Settings pages).
-  LSApplicationProxy *proxy = [NSClassFromString(@"LSApplicationProxy") applicationProxyForIdentifier:bundleId];
-  NSString *plistPath = [proxy.bundleURL.path stringByAppendingPathComponent:@"Info.plist"];
-  NSDictionary *info = plistPath.length ? [NSDictionary dictionaryWithContentsOfFile:plistPath] : nil;
-  NSString *scheme = nil, *privateScheme = nil;
-  for (id type in info[@"CFBundleURLTypes"]) {
-    id schemes = [type objectForKey:@"CFBundleURLSchemes"];
-    if (![schemes isKindOfClass:NSArray.class]) continue;
-    for (id s in schemes) {
-      if (![s isKindOfClass:NSString.class] || ![(NSString *)s length]) continue;
-      // Public schemes (maps://) cold-launch the app; x- private ones (x-maps-reopen://)
-      // only bring a running instance forward, so they are the fallback, not the first pick.
-      if ([(NSString *)s hasPrefix:@"x-"] || [(NSString *)s hasPrefix:@"X-"]) { if (!privateScheme) privateScheme = s; }
-      else if (!scheme) scheme = s;
-    }
-    if (scheme.length) break;
-  }
-  if (!scheme.length) scheme = privateScheme;
-  BOOL urlOk = NO;
-  if (scheme.length) {
-    NSURL *url = [NSURL URLWithString:[scheme stringByAppendingString:@"://"]];
-    urlOk = [ws respondsToSelector:@selector(openSensitiveURL:withOptions:)]
-        && [ws openSensitiveURL:url withOptions:@{}];
-    if (!urlOk) {
-      void *framework = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
-      Boolean (*openSensitiveURL)(CFURLRef, Boolean) = framework ? dlsym(framework, "SBSOpenSensitiveURLAndUnlock") : NULL;
-      if (openSensitiveURL) { openSensitiveURL((__bridge CFURLRef)url, false); urlOk = YES; }
-    }
-  }
-  openIosAppLog([NSString stringWithFormat:@"%@ openURL scheme=%@ ok=%d", bundleId, scheme, urlOk]);
   if (!urlOk) NSLog(@"cannot open iOS app %@", bundleId);
 }
 

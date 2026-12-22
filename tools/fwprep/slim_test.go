@@ -8,6 +8,23 @@ import (
 	"testing"
 )
 
+func TestReducedProfilesKeepDictationServices(t *testing.T) {
+	for _, profile := range []int{jobProfileSlim, jobProfileDisplay} {
+		jobs := map[string]any{}
+		for _, label := range []string{"com.apple.assistantd", "com.apple.corespeechd"} {
+			jobs[label] = map[string]any{"Label": label, "RunAtLoad": true, "KeepAlive": true}
+		}
+		doc := map[string]any{"LaunchDaemons": jobs}
+		pruneLaunchdDocWith(doc, false, true, profile)
+		for _, label := range []string{"com.apple.assistantd", "com.apple.corespeechd"} {
+			job, ok := jobs[label].(map[string]any)
+			if !ok || job["RunAtLoad"] != true || job["KeepAlive"] != true {
+				t.Fatalf("profile %d did not preserve %s", profile, label)
+			}
+		}
+	}
+}
+
 // Slim keeps the essential and Android-backed daemons, drops the rest (SpringBoard
 // included), and clears AppExtensions; the normal prune leaves SpringBoard in place.
 func TestSlimPruneKeepsAndroidBackedOnly(t *testing.T) {

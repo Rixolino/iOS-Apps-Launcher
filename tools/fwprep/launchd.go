@@ -19,7 +19,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v46\n"
+const launchdPruneVersion = "p1-2-v47\n"
 
 // Daemons backed by the App cryptex (141-08824-252.dmg). When a root lacks
 // private/preboot/Cryptexes/App (e.g. an older root booting offline before backfill, or a
@@ -505,6 +505,10 @@ var launchdCoreKeepLabels = map[string]bool{
 // there is no Home Screen to boot into in slim mode; the app is opened directly instead.
 // iDroid's own jobs (dev.idroid.*) are added after pruning and always stay.
 var slimKeepLabels = map[string]bool{
+	// UIKit checks dictation availability synchronously while setting up keyboard
+	// input views. Keep the speech services reachable during reduced boots.
+	"com.apple.assistantd": true,
+	"com.apple.corespeechd": true,
 	"com.apple.backboardd":                     true,
 	"com.apple.runningboardd":                  true,
 	"com.apple.logd":                           true,
@@ -577,6 +581,8 @@ var slimKeepLabels = map[string]bool{
 // or network daemons: the app is opened straight after boot, and anything needing more
 // belongs to slim or full mode. iDroid's own jobs are added after pruning and always stay.
 var displayKeepLabels = map[string]bool{
+	"com.apple.assistantd": true,
+	"com.apple.corespeechd": true,
 	"com.apple.backboardd":                 true,
 	"com.apple.SpringBoard":                true,
 	"com.apple.runningboardd":              true,
@@ -993,7 +999,8 @@ func pruneLaunchdDocWith(doc map[string]any, watch, appCryptex bool, profile int
 				delete(lds, key)
 				continue
 			}
-			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) {
+			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) ||
+				((slimMode || displayMode) && (label == "com.apple.assistantd" || label == "com.apple.corespeechd")) {
 				continue
 			}
 			if disabled[label] || (!watch && !appCryptex && strings.HasPrefix(jobProgram(job), appCryptexPrefix)) {

@@ -80,6 +80,12 @@ func adrpAdd(pc uint64, r uint32, addr uint64) (uint32, uint32) {
 // a prepared cache.
 var codePatches = []codePatch{
 
+	// UIKit resolves dictation synchronously while constructing keyboard views.
+	// On a reduced boot this can block SpringBoard in an XPC reply wait.
+	// Report dictation unavailable so keyboard setup can continue.
+	{phone: true, addr: 0x184E4CE88, expect: []uint32{0xD503237F, 0xD10183FF},
+		words: []uint32{0x52800000, 0xD65F03C0}},
+
 	// SystemConfiguration retries a synchronous XPC request forever when the
 	// reply is null. SpringBoard can enter this loop while resolving dictation
 	// availability during a reduced boot. Return through the existing null
@@ -1399,7 +1405,7 @@ func patchCache(dir string) error {
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
 	watchCachePatchVersion = "2\n"       // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-11\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: SystemConfiguration null XPC reply
+	phoneCachePatchVersion = "phone-12\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: SystemConfiguration null XPC reply; 12: avoid synchronous UIKit dictation lookup
 )
 
 func refreshCachePatches(root string) error {

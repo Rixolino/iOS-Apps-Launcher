@@ -534,13 +534,10 @@ public final class MainActivity extends Activity {
      * slim mode: SpringBoard never runs to send it.
      */
     private void launchSlimApp(android.content.Context app, String bundle) {
-        // Keep asking for the whole window: SpringBoard/FrontBoard may not be ready
-        // to host the scene for the first minute of a slim/display boot, and a launch
-        // command sent before that is dropped (openApplication=0 in open.log). There
-        // is no success signal back to Android, so retry until the window ends;
-        // re-opening an already-open app just brings it forward again.
+        // Retry only until the guest FIFO accepts the launch request.
+        // Repeated opens can overlap SpringBoard scene transitions.
         for (int i = 0; i < 90 && !isDestroyed() && bundle.equals(pendingApp); i++) {
-            Installer.openApp(app, bundle);
+            if (Installer.openApp(app, bundle)) break;
             try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
         }
         if (bundle.equals(pendingApp)) pendingApp = null;

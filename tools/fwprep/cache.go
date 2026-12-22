@@ -79,6 +79,13 @@ func adrpAdd(pc uint64, r uint32, addr uint64) (uint32, uint32) {
 // instructions without having them here). New ones go here; `fwprep cache -patch-only` adds them to
 // a prepared cache.
 var codePatches = []codePatch{
+
+	// SystemConfiguration retries a synchronous XPC request forever when the
+	// reply is null. SpringBoard can enter this loop while resolving dictation
+	// availability during a reduced boot. Return through the existing null
+	// result cleanup path; the caller already handles a null result.
+	{phone: true, addr: 0x2CA6E0FA8, expect: []uint32{0xB4FFFFA0},
+		words: []uint32{cbz64(0x2CA6E0FA8, 0, 0x2CA6E10C4)}},
 	// QuartzCore: no Metal device exists, so the window server composites in software.
 	// CA::WindowServer::AccelServer::renderer() becomes a jump to Server::sw_renderer()
 	// (the CPU renderer every server carries); render_update/render_surface take whatever
@@ -1392,7 +1399,7 @@ func patchCache(dir string) error {
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
 	watchCachePatchVersion = "2\n"       // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-10\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time
+	phoneCachePatchVersion = "phone-11\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: SystemConfiguration null XPC reply
 )
 
 func refreshCachePatches(root string) error {

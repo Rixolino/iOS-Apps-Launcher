@@ -1223,6 +1223,16 @@ public final class MainActivity extends Activity {
                     runOnUiThread(() -> showBootFailure(startLink, state, gpu));
                     return;
                 }
+                // Attach the panel before starting optional Android services.
+                BootStats current = Kernel.stats;
+                panel.observe(startLink, current, previous != current);
+                startLink.start(PanelLink.socketPath(app));
+                startSound.start(app, AudioLink.socketPath(app));
+                if (homeReady != null) {
+                    synchronized (homeReady) {
+                        if (!startLink.stopped()) homeReady.start();
+                    }
+                }
                 BackgroundService.start(app);
             }
             // The Mac has no SendToAndroid poller. Refresh Android's cached roots after repair.
@@ -1235,18 +1245,7 @@ public final class MainActivity extends Activity {
                     mic.focus(resumed && hasWindowFocus() && !isInPictureInPictureMode());
                 });
             }
-            BootStats current = Kernel.stats;
-            panel.observe(startLink, current, previous != current);
-            if (orientationLock != null) orientationLock.onBootObserved(current, previous != current);
-            startLink.start(PanelLink.socketPath(app));
-            startSound.start(app, AudioLink.socketPath(app));
-            if (homeReady != null) {
-                // A new boot has now removed the previous marker. onStop retires the link
-                // before stopping these watches; check it under the same lock as stop().
-                synchronized (homeReady) {
-                    if (!startLink.stopped()) homeReady.start();
-                }
-            }
+            if (orientationLock != null) orientationLock.onBootObserved(Kernel.stats, previous != Kernel.stats);
             panel.clearFailure(first || Kernel.started());
             // Slim/frameworks-only boots have no SpringBoard, so IconState.plist never
             // appears and firstBoot would say "first time" on every boot: not this boot.

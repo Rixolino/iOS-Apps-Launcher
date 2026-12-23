@@ -91,7 +91,10 @@ final class Kernel {
     // the boot lock so panel and audio links can attach immediately.
     private static void startWifiAsync(Context c) {
         Context app = c.getApplicationContext();
-        new Thread(() -> WifiLink.start(app), "wifi boot").start();
+        new Thread(() -> {
+            WifiLink.start(app);
+            WifiLink.poke();
+        }, "wifi boot").start();
     }
 
     /** Boots iOS unless it is running already (from this or an earlier app process). */
@@ -391,7 +394,6 @@ final class Kernel {
             TorchLink.poke();
             if (device.wifiBridge()) {
                 startWifiAsync(c);
-                WifiLink.poke();
             }
             watchEnd(c.getApplicationContext(), process, ended, thisBoot);
             return State.RUNNING;

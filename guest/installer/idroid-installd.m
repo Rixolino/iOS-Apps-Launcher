@@ -922,7 +922,7 @@ static void openIosApp(NSString *bundleId) {
       NSString *detail = result && errorString ? (__bridge NSString *)errorString(result) : nil;
       openIosAppLog([NSString stringWithFormat:@"%@ SBS launch=%d %@", bundleId, result, detail ?: @""]);
       dlclose(sbs);
-      if (!result) return;
+      if (!result || result == 6) return;
       sbsFailed = YES;
     }
     else dlclose(sbs);

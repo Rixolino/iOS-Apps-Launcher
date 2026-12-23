@@ -19,7 +19,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v35\n"
+const launchdPruneVersion = "p1-2-v48\n"
 
 // Daemons backed by the App cryptex (141-08824-252.dmg). When a root lacks
 // private/preboot/Cryptexes/App (e.g. an older root booting offline before backfill, or a
@@ -460,6 +460,7 @@ var launchdCoreKeepLabels = map[string]bool{
 	"com.apple.logd":                           true,
 	"com.apple.UserEventAgent-System":          true,
 	"com.apple.containermanagerd":              true,
+	"com.apple.containermanagerd.system":       true,
 	"com.apple.configd":                        true,
 	"com.apple.distnoted.xpc.daemon":           true,
 	"com.apple.fseventsd":                      true,
@@ -495,6 +496,156 @@ var launchdCoreKeepLabels = map[string]bool{
 	"com.apple.aonsensed":                      true,
 	"dev.idroid.installd":                      true,
 }
+
+// Slim mode (fwprep job/data -slim, from the app's Apps toggle): launchd keeps only these
+// jobs — the core system daemons an app needs before anything else can answer, plus the ones
+// whose hardware Android supplies through iDroid's host links (display/input via backboardd,
+// audio and camera via mediaserverd, location via locationd, Wi-Fi/Bluetooth via wifid and
+// bluetoothd, battery/power via configd and powerd). SpringBoard is deliberately absent:
+// there is no Home Screen to boot into in slim mode; the app is opened directly instead.
+// iDroid's own jobs (dev.idroid.*) are added after pruning and always stay.
+var slimKeepLabels = map[string]bool{
+	// UIKit checks dictation availability synchronously while setting up keyboard
+	// input views. Keep the speech services reachable during reduced boots.
+	"com.apple.assistantd": true,
+	"com.apple.corespeechd": true,
+	"com.apple.backboardd":                     true,
+	"com.apple.runningboardd":                  true,
+	"com.apple.logd":                           true,
+	"com.apple.syslogd":                        true,
+	"com.apple.UserEventAgent-System":          true,
+	"com.apple.containermanagerd":              true,
+	"com.apple.containermanagerd.system":       true,
+	"com.apple.configd":                        true,
+	"com.apple.distnoted.xpc.daemon":           true,
+	"com.apple.fseventsd":                      true,
+	"com.apple.mobile.keybagd":                 true,
+	"com.apple.mobile.usermanagerd":            true,
+	"com.apple.MobileFileIntegrity":            true,
+	"com.apple.powerd":                         true,
+	"com.apple.powerexceptionsd":               true,
+	"com.apple.timed":                          true,
+	"com.apple.dhcp6d":                         true,
+	"com.apple.securityd":                      true,
+	"com.apple.tccd":                           true,
+	"com.apple.trustd":                         true,
+	"com.apple.notifyd":                        true,
+	"com.apple.cfprefsd.xpc.daemon.system":     true,
+	"com.apple.cfprefsd.xpc.daemon":            true,
+	"com.apple.mobilegestalt.xpc":              true,
+	"com.apple.biomed":                         true,
+	"com.apple.biometrickitd.pearl":            true,
+	"com.apple.iconservices.iconservicesagent": true,
+	"com.apple.sleepd":                         true,
+	"com.apple.manageddeviced":                 true,
+	"com.apple.managedconfigurationd":          true,
+	"com.apple.chronod":                        true,
+	"com.apple.bulletinboardd":                 true,
+	"com.apple.mobile.lockdown":                true,
+	"com.apple.lsd":                            true,
+	"com.apple.SpringBoard":                    true,
+	"com.apple.mDNSResponder.reloaded":         true,
+	"com.apple.audiomxd":                       true,
+	"com.apple.mediaserverd":                   true,
+	"com.apple.pluginkit.pkd":                  true,
+	"com.apple.fontservicesd":                  true,
+	"com.apple.filesystems.apfs_iosd":          true,
+	"com.apple.bluetoothd":                     true,
+	"com.apple.wifid":                          true,
+	"com.apple.WirelessRadioManager":           true,
+	"com.apple.PerfPowerServices":              true,
+	"com.apple.seld":                           true,
+	"com.apple.aonsensed":                      true,
+	"com.apple.locationd":                      true,
+	"com.apple.geod":                           true,
+	"com.apple.usernotificationsd":             true,
+	// mobileactivationd deliberately absent: in slim/display its keychain migration
+	// fails at every spawn and it dies mid-call, so SpringBoard's synchronous MadGate
+	// activation-state request is never answered and startup hangs on the boot logo
+	// (symbolicated dump on device). Without the job the lookup fails fast instead.
+	"com.apple.coreauthd":                      true,
+	// Needed to start an app at all, though no client asks for them by name first:
+	// sandboxd applies the sandbox profile, amfid answers code-signing queries dyld and
+	// launchd make while spawning, and mobile.installd installs apps (the installer
+	// daemon's LSApplicationWorkspace installs go through it).
+	"com.apple.sandboxd":         true,
+	"com.apple.amfid":            true,
+	"com.apple.mobile.installd":  true,
+	"com.apple.logd_helper":      true,
+}
+
+// Display-only mode (fwprep job -display): launchd keeps only what hosting one app's
+// scene takes — backboardd (display/input, FrontBoard), SpringBoard (it hosts
+// frontboard.systemappservices; without it backboardd never creates a scene and the
+// panel hangs on the boot logo) and the core services around them. No media, location
+// or network daemons: the app is opened straight after boot, and anything needing more
+// belongs to slim or full mode. iDroid's own jobs are added after pruning and always stay.
+var displayKeepLabels = map[string]bool{
+	// SpringBoard requests launch images from this service during scene creation.
+	"com.apple.splashboard": true,
+	"com.apple.assistantd": true,
+	"com.apple.corespeechd": true,
+	"com.apple.backboardd":                 true,
+	"com.apple.SpringBoard":                true,
+	"com.apple.runningboardd":              true,
+	"com.apple.containermanagerd":          true,
+	"com.apple.containermanagerd.system":   true,
+	"com.apple.securityd":                  true,
+	"com.apple.sandboxd":                   true,
+	"com.apple.amfid":                      true,
+	"com.apple.notifyd":                    true,
+	"com.apple.distnoted.xpc.daemon":       true,
+	"com.apple.logd":                       true,
+	"com.apple.syslogd":                    true,
+	"com.apple.cfprefsd.xpc.daemon.system": true,
+	"com.apple.cfprefsd.xpc.daemon":        true,
+	"com.apple.mobilegestalt.xpc":          true,
+	"com.apple.geod":                       true,
+	"com.apple.locationd":                  true,
+	"com.apple.biomed":                     true,
+	"com.apple.biometrickitd.pearl":        true,
+	"com.apple.iconservices.iconservicesagent": true,
+	"com.apple.sleepd":                     true,
+	"com.apple.manageddeviced":             true,
+	"com.apple.managedconfigurationd":      true,
+	"com.apple.chronod":                    true,
+	"com.apple.bulletinboardd":             true,
+	"com.apple.mobile.lockdown":            true,
+	"com.apple.lsd":                        true,
+	"com.apple.UserEventAgent-System":      true,
+	"com.apple.fseventsd":                  true,
+	"com.apple.mobile.keybagd":             true,
+	"com.apple.mobile.usermanagerd":        true,
+	"com.apple.MobileFileIntegrity":        true,
+	"com.apple.tccd":                       true,
+	"com.apple.trustd":                     true,
+	"com.apple.powerd":                     true,
+	"com.apple.timed":                      true,
+	"com.apple.configd":                    true,
+	"com.apple.pluginkit.pkd":              true,
+	"com.apple.fontservicesd":              true,
+	"com.apple.filesystems.apfs_iosd":      true,
+	"com.apple.coreauthd":                  true,
+	"com.apple.mobile.installd":            true,
+	// mobileactivationd absent on purpose (see slimKeepLabels).
+	// The core keeps whose absence stalls backboardd's clients (and, in CI, aborts
+	// launchd in asl double-initialization): they stay even in display mode.
+	"com.apple.PerfPowerServices": true,
+	"com.apple.seld":            true,
+	"com.apple.aonsensed":       true,
+	"com.apple.logd_helper":     true,
+	// SpringBoard queries com.apple.coremedia.systemcontroller.xpc at startup, and
+	// mediaserverd hosts it: without mediaserverd the display boot hangs on SpringBoard.
+	"com.apple.mediaserverd": true,
+	"com.apple.audiomxd":     true,
+}
+
+// Job profile for the launchd cache prune: full, slim, or display-only.
+const (
+	jobProfileFull = iota
+	jobProfileSlim
+	jobProfileDisplay
+)
 
 const launchdCacheSumFile = ".launchd.sha256"
 
@@ -569,11 +720,34 @@ func hasAppCryptex(root string) bool {
 	return err == nil
 }
 
-func launchdPruneStamp(root string) string {
-	if !isWatch(root) && !hasAppCryptex(root) {
-		return strings.TrimSuffix(launchdPruneVersion, "\n") + "-noapp\n"
+func launchdPruneStamp(root string) string { return launchdPruneStampMode(root, false) }
+
+func launchdPruneStampMode(root string, slim bool) string {
+	profile := jobProfileFull
+	if slim {
+		profile = jobProfileSlim
 	}
-	return launchdPruneVersion
+	return launchdPruneStampProfile(root, profile)
+}
+
+// The stamp names the mode too: toggling slim/display re-prunes from .orig (and back),
+// it never prunes an already-pruned cache in place.
+func launchdPruneStampProfile(root string, profile int) string {
+	var stamp string
+	if !isWatch(root) && !hasAppCryptex(root) {
+		stamp = strings.TrimSuffix(launchdPruneVersion, "\n") + "-noapp"
+	} else {
+		stamp = strings.TrimSuffix(launchdPruneVersion, "\n")
+	}
+	if !isWatch(root) {
+		switch profile {
+		case jobProfileSlim:
+			stamp += "-slim"
+		case jobProfileDisplay:
+			stamp += "-display"
+		}
+	}
+	return stamp + "\n"
 }
 
 func jobProgram(job map[string]any) string {
@@ -600,7 +774,17 @@ func jobProgram(job map[string]any) string {
 // removed from LaunchDaemons (so launchd never registers their MachServices or spawns them
 // on demand), and other daemons lose eager RunAtLoad/KeepAlive and normally LaunchEvents
 // while keeping their MachServices intact so they still launch on demand.
-func pruneLaunchdCache(root string) error {
+func pruneLaunchdCache(root string) error { return pruneLaunchdCacheMode(root, false) }
+
+func pruneLaunchdCacheMode(root string, slim bool) error {
+	profile := jobProfileFull
+	if slim {
+		profile = jobProfileSlim
+	}
+	return pruneLaunchdCacheProfile(root, profile)
+}
+
+func pruneLaunchdCacheProfile(root string, profile int) error {
 	xpcDir := filepath.Join(root, "System/Library/xpc")
 	cachePath := filepath.Join(xpcDir, "launchd.plist")
 	origPath := cachePath + ".orig"
@@ -618,8 +802,11 @@ func pruneLaunchdCache(root string) error {
 		return fmt.Errorf("read .launchd.pruned: %w", stampErr)
 	}
 	watch := isWatch(root)
+	if watch {
+		profile = jobProfileFull
+	}
 	appCryptex := watch || hasAppCryptex(root)
-	wantStamp := launchdPruneStamp(root)
+	wantStamp := launchdPruneStampProfile(root, profile)
 	current := stampErr == nil && string(stamp) == wantStamp
 	if origErr == nil {
 		if current {
@@ -667,7 +854,7 @@ func pruneLaunchdCache(root string) error {
 		return origErr
 	}
 
-	pruneLaunchdDocWith(doc, watch, appCryptex)
+	pruneLaunchdDocWith(doc, watch, appCryptex, profile)
 	if jobs, ok := doc["LaunchDaemons"].(map[string]any); origErr == nil && !watch && (!ok || !hasNativeJobs(jobs)) {
 		return fmt.Errorf("launchd.plist.orig has no usable LaunchDaemons after pruning; restore the matching firmware's original and retry")
 	}
@@ -690,6 +877,33 @@ func pruneLaunchdCache(root string) error {
 		}
 	}
 	return writeFileAtomic(stampPath, []byte(wantStamp))
+}
+
+// clearStaleRunState empties what a previous boot left in the runtime directories: the
+// sockets and pid files under private/var/run and the asl store under var/log and var/db.
+// A boot that was killed leaves its sockets bound (private/var/run/syslog among them);
+// the next launchd then aborts in asl double-initialization ("BUG IN CLIENT OF
+// LIBPLATFORM: asl fd already initialized") — reproduced in CI for slim/display roots,
+// fixed by removing the stale socket before the boot. var/run is ephemeral on iOS too:
+// daemons recreate what they need at every boot, and this runs before every boot.
+func clearStaleRunState(root string) {
+	runDir := filepath.Join(root, "private/var/run")
+	if entries, err := os.ReadDir(runDir); err == nil {
+		for _, e := range entries {
+			os.RemoveAll(filepath.Join(runDir, e.Name()))
+		}
+	}
+	for _, p := range []string{
+		filepath.Join(root, "private/var/log/asl"),
+		filepath.Join(root, "private/var/db/asl"),
+	} {
+		os.RemoveAll(p)
+	}
+	if matches, _ := filepath.Glob(filepath.Join(root, "private/var/log/asl.db*")); matches != nil {
+		for _, p := range matches {
+			os.RemoveAll(p)
+		}
+	}
 }
 
 // On a watch the system application is Carousel, and the daemons that keep a phone in
@@ -756,11 +970,13 @@ func disabledLabels(watch bool) []string {
 	return append(out, accountServiceLabels...)
 }
 
-func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocWith(doc, false, true) }
+func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocWith(doc, false, true, jobProfileFull) }
 
-func pruneLaunchdDocFor(doc map[string]any, watch bool) { pruneLaunchdDocWith(doc, watch, true) }
+func pruneLaunchdDocFor(doc map[string]any, watch bool) { pruneLaunchdDocWith(doc, watch, true, jobProfileFull) }
 
-func pruneLaunchdDocWith(doc map[string]any, watch, appCryptex bool) {
+func pruneLaunchdDocWith(doc map[string]any, watch, appCryptex bool, profile int) {
+	slimMode := profile == jobProfileSlim && !watch
+	displayMode := profile == jobProfileDisplay && !watch
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
 		disabled := map[string]bool{}
 		for _, l := range disabledLabels(watch) {
@@ -772,7 +988,21 @@ func pruneLaunchdDocWith(doc map[string]any, watch, appCryptex bool) {
 				continue
 			}
 			label, _ := job["Label"].(string)
-			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) {
+			// Slim first, before the core-keep exemption below: only the essential and
+			// Android-backed daemons keep a job at all (slimKeepLabels); every other
+			// daemon is removed, not merely deferred — SpringBoard included, though the
+			// full prune keeps it eager. iDroid's own jobs are not in this table yet
+			// (ownJobs adds them after).
+			if slimMode && !slimKeepLabels[label] {
+				delete(lds, key)
+				continue
+			}
+			if displayMode && !displayKeepLabels[label] {
+				delete(lds, key)
+				continue
+			}
+			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) ||
+				((slimMode || displayMode) && (label == "com.apple.assistantd" || label == "com.apple.corespeechd")) {
 				continue
 			}
 			if disabled[label] || (!watch && !appCryptex && strings.HasPrefix(jobProgram(job), appCryptexPrefix)) {
@@ -801,6 +1031,11 @@ func pruneLaunchdDocWith(doc map[string]any, watch, appCryptex bool) {
 	if appex, ok := doc["AppExtensions"].(map[string]any); ok {
 		for _, key := range launchdDisabledAppExtensions {
 			delete(appex, key)
+		}
+		if slimMode || displayMode { // no widgets/posters in slim/display mode: no AppExtension jobs at all
+			for key := range appex {
+				delete(appex, key)
+			}
 		}
 	}
 }
@@ -946,6 +1181,8 @@ func jobCmd(args []string) (result error) {
 	fl := flag.NewFlagSet("job", flag.ExitOnError)
 	root := fl.String("root", "", "the root")
 	packages := fl.Bool("packages", false, "register the launch daemons of the rootless bootstrap's packages")
+	slim := fl.Bool("slim", false, "keep only the essential and Android-backed launch daemons (no SpringBoard)")
+	display := fl.Bool("display", false, "keep only what hosting one app's scene takes (backboardd and essentials, no SpringBoard)")
 	islandFill := fl.String("island-fill", "", "yes or no: draw the idle Dynamic Island pill in SpringBoard; empty: leave it")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
@@ -953,6 +1190,15 @@ func jobCmd(args []string) (result error) {
 	}
 	if *islandFill != "" && *islandFill != "yes" && *islandFill != "no" {
 		usage()
+	}
+	if *slim && *display {
+		usage()
+	}
+	jobProfile := jobProfileFull
+	if *slim {
+		jobProfile = jobProfileSlim
+	} else if *display {
+		jobProfile = jobProfileDisplay
 	}
 	// macOS has its own offline launchd pruning (pruneMacLaunchd) and no iOS guest daemons,
 	// so `fwprep job` refreshes macOS launchd pruning, shared-cache patches, our Mac
@@ -1033,7 +1279,8 @@ func jobCmd(args []string) (result error) {
 	stageErr := stageSystemApps(*root)
 	jobErr := disableDaemonsBut(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root), restored)
 	if jobErr == nil {
-		jobErr = pruneLaunchdCache(*root)
+		clearStaleRunState(*root)
+		jobErr = pruneLaunchdCacheProfile(*root, jobProfile)
 	}
 	if errors.Is(stageErr, errLaunchIndex) {
 		indexErr := stageErr
@@ -1060,6 +1307,11 @@ func jobCmd(args []string) (result error) {
 		}
 		if err := seedManagedGlobalPrefs(*root, false); err != nil {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot set managed global preferences: %v\n", err)
+		}
+		// Data migrators rewrite com.apple.purplebuddy, and prepareData only runs at
+		// install: without this a later boot can open Setup ("Hello") again.
+		if err := seedSetupDone(*root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot mark Setup as done: %v\n", err)
 		}
 	}
 	if err := ensureOwnJobs(*root); err != nil {

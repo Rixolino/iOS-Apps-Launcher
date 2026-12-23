@@ -885,6 +885,189 @@ static void runAction(char command) {
   }
 }
 
+// Open one app by bundle ID (the container instances' launch command from Android):
+// 'O' + bundle ID + newline on the quick-actions FIFO ('O' is unused by the single-byte
+// commands; 'L' is Location). Only [A-Za-z0-9.-] is taken, so the
+// line can never become anything else; SpringBoard opens the app (built-in or installed
+// alike) in the one shared iOS system, as a tap on its icon would.
+static void openIosAppLog(NSString *line) {
+  NSString *path = @"/private/var/idroid/open.log";
+  NSString *text = [line stringByAppendingString:@"\n"];
+  NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+  if (!handle) {
+    [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    return;
+  }
+  [handle seekToEndOfFile];
+  [handle writeData:[text dataUsingEncoding:NSUTF8StringEncoding]];
+  [handle closeFile];
+}
+
+static NSString *firstUrlSchemeForBundle(NSString *bundleId) {
+  dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
+  LSApplicationProxy *proxy = [NSClassFromString(@"LSApplicationProxy") applicationProxyForIdentifier:bundleId];
+  NSString *plistPath = [proxy.bundleURL.path stringByAppendingPathComponent:@"Info.plist"];
+  NSDictionary *info = plistPath.length ? [NSDictionary dictionaryWithContentsOfFile:plistPath] : nil;
+  NSString *scheme = nil, *privateScheme = nil;
+  for (id type in info[@"CFBundleURLTypes"]) {
+    id schemes = [type objectForKey:@"CFBundleURLSchemes"];
+    if (![schemes isKindOfClass:NSArray.class]) continue;
+    for (id s in schemes) {
+      if (![s isKindOfClass:NSString.class] || ![(NSString *)s length]) continue;
+      // Public schemes (maps://) cold-launch the app; x- private ones (x-maps-reopen://)
+      // only bring a running instance forward, so they are the fallback, not the first pick.
+      if ([(NSString *)s hasPrefix:@"x-"] || [(NSString *)s hasPrefix:@"X-"]) { if (!privateScheme) privateScheme = s; }
+      else if (!scheme) scheme = s;
+    }
+    if (scheme.length) break;
+  }
+  return scheme.length ? scheme : privateScheme;
+}
+
+static void openIosApp(NSString *bundleId) {
+  if (!bundleId.length || bundleId.length > 255) return;
+  for (NSUInteger i = 0; i < bundleId.length; i++) {
+    unichar c = [bundleId characterAtIndex:i];
+    BOOL ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-';
+    if (!ok) return;
+  }
+  // Ask SpringBoard to launch a scene by bundle identifier. A URL request can
+  // succeed without a handler or a foreground scene, particularly at cold boot.
+  BOOL sbsFailed = NO;
+  void *sbs = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
+  if (sbs) {
+    int (*launch)(CFStringRef, Boolean) = dlsym(sbs, "SBSLaunchApplicationWithIdentifier");
+    if (launch) {
+      int result = launch((__bridge CFStringRef)bundleId, false);
+      CFStringRef (*errorString)(int) = dlsym(sbs, "SBSApplicationLaunchingErrorString");
+      NSString *detail = result && errorString ? (__bridge NSString *)errorString(result) : nil;
+      openIosAppLog([NSString stringWithFormat:@"%@ SBS launch=%d %@", bundleId, result, detail ?: @""]);
+      if (!result) {
+        dlclose(sbs);
+        return;
+      }
+      if (result == 6) {
+        Boolean (*openSensitiveURL)(CFURLRef, Boolean) = dlsym(sbs, "SBSOpenSensitiveURLAndUnlock");
+        NSString *scheme = openSensitiveURL ? firstUrlSchemeForBundle(bundleId) : nil;
+        if (openSensitiveURL && scheme.length) {
+          NSURL *url = [NSURL URLWithString:[scheme stringByAppendingString:@"://"]];
+          Boolean unlocked = openSensitiveURL((__bridge CFURLRef)url, true);
+          openIosAppLog([NSString stringWithFormat:@"%@ SBS unlockURL=%@:// ok=%d", bundleId, scheme, unlocked]);
+        }
+        dlclose(sbs);
+        return;
+      }
+      dlclose(sbs);
+      sbsFailed = YES;
+    }
+    else dlclose(sbs);
+  }
+  BOOL urlOk = NO;
+  if (!sbsFailed) {
+  dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
+  LSApplicationWorkspace *ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
+  BOOL ok = [ws respondsToSelector:@selector(openApplicationWithBundleID:)] && [ws openApplicationWithBundleID:bundleId];
+  openIosAppLog([NSString stringWithFormat:@"%@ openApplication=%d ws=%@", bundleId, ok, ws]);
+  if (ok) return;
+  // Fallback: open the app's own URL scheme, the way a tapped link would (the same
+  // sensitive-URL path the quick actions use for Settings pages).
+  LSApplicationProxy *proxy = [NSClassFromString(@"LSApplicationProxy") applicationProxyForIdentifier:bundleId];
+  NSString *plistPath = [proxy.bundleURL.path stringByAppendingPathComponent:@"Info.plist"];
+  NSDictionary *info = plistPath.length ? [NSDictionary dictionaryWithContentsOfFile:plistPath] : nil;
+  NSString *scheme = nil, *privateScheme = nil;
+  for (id type in info[@"CFBundleURLTypes"]) {
+    id schemes = [type objectForKey:@"CFBundleURLSchemes"];
+    if (![schemes isKindOfClass:NSArray.class]) continue;
+    for (id s in schemes) {
+      if (![s isKindOfClass:NSString.class] || ![(NSString *)s length]) continue;
+      // Public schemes (maps://) cold-launch the app; x- private ones (x-maps-reopen://)
+      // only bring a running instance forward, so they are the fallback, not the first pick.
+      if ([(NSString *)s hasPrefix:@"x-"] || [(NSString *)s hasPrefix:@"X-"]) { if (!privateScheme) privateScheme = s; }
+      else if (!scheme) scheme = s;
+    }
+    if (scheme.length) break;
+  }
+  if (!scheme.length) scheme = privateScheme;
+  if (scheme.length) {
+    NSURL *url = [NSURL URLWithString:[scheme stringByAppendingString:@"://"]];
+    urlOk = [ws respondsToSelector:@selector(openSensitiveURL:withOptions:)]
+        && [ws openSensitiveURL:url withOptions:@{}];
+    if (!urlOk) {
+      void *framework = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
+      Boolean (*openSensitiveURL)(CFURLRef, Boolean) = framework ? dlsym(framework, "SBSOpenSensitiveURLAndUnlock") : NULL;
+      if (openSensitiveURL) urlOk = openSensitiveURL((__bridge CFURLRef)url, false);
+    }
+  }
+  openIosAppLog([NSString stringWithFormat:@"%@ openURL scheme=%@ ok=%d", bundleId, scheme, urlOk]);
+  if (urlOk) return;
+  }
+  // Direct spawn fallback: FrontBoard's scene host is up in slim/display, and an app
+  // process connects to backboardd itself at startup. Spawn it once per bundle (the
+  // Android side retries the FIFO command for minutes; respawning would stack copies),
+  // with its data container as home. Everything is read from the filesystem (bundle and
+  // container metadata), not via LS/MCM XPC: asking those services for a system app
+  // killed this daemon outright on device (no log line, respawned by launchd).
+  static NSMutableSet *directSpawned;
+  if (!directSpawned) directSpawned = [[NSMutableSet alloc] init];
+  if (![directSpawned containsObject:bundleId]) {
+    [directSpawned addObject:bundleId];
+    @try {
+      NSString *bundlesRoot = @"/private/var/containers/Bundle/Application";
+      NSString *exePath = nil, *home = nil;
+      for (NSString *uuid in [NSFileManager.defaultManager contentsOfDirectoryAtPath:bundlesRoot error:nil]) {
+        NSString *dir = [bundlesRoot stringByAppendingPathComponent:uuid];
+        for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+          if (![name hasSuffix:@".app"]) continue;
+          NSString *bundleDir = [dir stringByAppendingPathComponent:name];
+          NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[bundleDir stringByAppendingPathComponent:@"Info.plist"]];
+          if (![info[@"CFBundleIdentifier"] isEqualToString:bundleId]) continue;
+          NSString *exeName = info[@"CFBundleExecutable"];
+          if (exeName.length) exePath = [bundleDir stringByAppendingPathComponent:exeName];
+          break;
+        }
+        if (exePath) break;
+      }
+      NSString *dataRoot = @"/private/var/mobile/Containers/Data/Application";
+      for (NSString *uuid in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dataRoot error:nil]) {
+        NSString *dir = [dataRoot stringByAppendingPathComponent:uuid];
+        NSDictionary *meta = [NSDictionary dictionaryWithContentsOfFile:
+            [dir stringByAppendingPathComponent:@".com.apple.mobile_container_manager.metadata.plist"]];
+        id ident = meta[@"MCMMetadataIdentifier"];
+        if ([ident isKindOfClass:NSString.class] && [ident isEqualToString:bundleId]) { home = dir; break; }
+      }
+      if (exePath.length && home.length) {
+        [NSFileManager.defaultManager createDirectoryAtPath:[home stringByAppendingPathComponent:@"tmp"] withIntermediateDirectories:YES attributes:nil error:nil];
+        char *argv[] = {NULL, NULL};
+        argv[0] = (char *)exePath.UTF8String;
+        extern char **environ;
+        char *homeEnv = NULL, *fixedEnv = NULL, *tmpEnv = NULL;
+        size_t count = 0;
+        while (environ && environ[count]) count++;
+        char **envp = calloc(count + 4, sizeof(char *));
+        size_t slot = 0;
+        for (size_t i = 0; i < count; i++) {
+          if (!strncmp(environ[i], "HOME=", 5) || !strncmp(environ[i], "CFFIXED_USER_HOME=", 18) || !strncmp(environ[i], "TMPDIR=", 7)) continue;
+          envp[slot++] = environ[i];
+        }
+        NSString *tmpPath = [home stringByAppendingPathComponent:@"tmp"];
+        homeEnv = strdup([@"HOME=" stringByAppendingString:home].UTF8String);
+        fixedEnv = strdup([@"CFFIXED_USER_HOME=" stringByAppendingString:home].UTF8String);
+        tmpEnv = strdup([@"TMPDIR=" stringByAppendingString:tmpPath].UTF8String);
+        envp[slot++] = homeEnv; envp[slot++] = fixedEnv; envp[slot++] = tmpEnv; envp[slot] = NULL;
+        pid_t pid = 0;
+        int rc = posix_spawn(&pid, exePath.UTF8String, NULL, NULL, argv, envp);
+        openIosAppLog([NSString stringWithFormat:@"%@ directSpawn rc=%d pid=%d exe=%@", bundleId, rc, pid, exePath]);
+        free(envp); free(homeEnv); free(fixedEnv); free(tmpEnv);
+      } else {
+        openIosAppLog([NSString stringWithFormat:@"%@ directSpawn skipped exe=%@ home=%@", bundleId, exePath, home]);
+      }
+    } @catch (NSException *e) {
+      openIosAppLog([NSString stringWithFormat:@"%@ directSpawn exception %@ %@", bundleId, e.name, e.reason]);
+    }
+  }
+  if (!urlOk) NSLog(@"cannot open iOS app %@", bundleId);
+}
+
 static void watchControls(void) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
     const char *path = "/dev/idroid-quick-actions";
@@ -899,7 +1082,18 @@ static void watchControls(void) {
         char commands[64];
         ssize_t n = read(p.fd, commands, sizeof commands);
         if (n < 0 && errno != EINTR && errno != EAGAIN) break;
-        for (ssize_t i = 0; i < n; ++i) @autoreleasepool { runAction(commands[i]); }
+        // Single-byte commands as before, plus one line command: 'O' starts a bundle ID
+        // that runs to the newline (Installer.openApp writes it in one write). Bytes of
+        // the line are collected across reads, so a split write still opens the right app.
+        static NSMutableString *launch;
+        for (ssize_t i = 0; i < n; ++i) {
+          char command = commands[i];
+          if (launch) {
+            if (command == '\n') { openIosApp(launch); launch = nil; }
+            else if (launch.length < 256) [launch appendFormat:@"%c", command];
+          } else if (command == 'O') launch = [NSMutableString string];
+          else if (command != '\n') @autoreleasepool { runAction(command); }
+        }
       }
       if (p.revents & POLLHUP) {
         int next;

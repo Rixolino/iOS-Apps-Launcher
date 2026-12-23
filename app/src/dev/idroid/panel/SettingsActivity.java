@@ -47,6 +47,15 @@ import java.util.List;
 public final class SettingsActivity extends Activity {
     private enum Page { MAIN, DEVICE, DISPLAY, CONTROLS, APPS, HARDWARE, LANGUAGE, SUPPORT, ABOUT, LICENSES, TEXT, MAC_DESKTOP }
 
+    /** The launcher shortcut's opening of the Apps page (res/xml/shortcuts.xml). */
+    static final String APPS_ACTION = "dev.idroid.panel.APPS";
+
+    /** Slim mode's toggle, in the "panel" preferences (Apps page): fwprep job -slim. */
+    static final String APPS_SLIM = "slim";
+
+    /** Display-only mode's toggle: fwprep job -display (backboardd and essentials only). */
+    static final String APPS_DISPLAY = "display";
+
     private Ui ui;
     private int WHITE, GREY, GREEN, RED;  // the palette (Ui), under the names the code reads
     static final String SITE = "https://idroid.run";
@@ -253,6 +262,9 @@ public final class SettingsActivity extends Activity {
             textAsset = saved.getString("text");
             showDesktopSetup = saved.getBoolean("desktop_setup", false);
         }
+        // The launcher shortcut for the iOS apps container (res/xml/shortcuts.xml).
+        if (saved == null && getIntent() != null && APPS_ACTION.equals(getIntent().getAction())
+                && available(Page.APPS)) page = Page.APPS;
         if (Build.VERSION.SDK_INT >= 33) takeBack();
         render();
     }
@@ -1607,6 +1619,76 @@ public final class SettingsActivity extends Activity {
             row(g, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
         row(g, getString(R.string.folder_title), getString(R.string.folder_detail),
                 v -> AndroidFolder.choose(this, current));
+        row(g, getString(R.string.apps_shortcut), getString(R.string.apps_screen_detail),
+                v -> AppsActivity.open(this));
+        if (current.ios()) {
+            // Slim mode: opening an app boots iOS with only the essential and
+            // Android-backed daemons, straight into the app (no SpringBoard).
+            android.content.SharedPreferences panel = getSharedPreferences("panel", MODE_PRIVATE);
+            ui.switchRow(g, getString(R.string.apps_slim), getString(R.string.apps_slim_detail),
+                    panel.getBoolean(APPS_SLIM, false),
+                    (button, checked) -> panel.edit().putBoolean(APPS_SLIM, checked).apply());
+        }
+        containerApps(current);
+    }
+
+    /**
+     * The iOS apps container: every app in the guest (installed from IPAs and the firmware's
+     * built-ins alike). Opening one instantiates it (IosApps) and boots iOS straight into it;
+     * pinning it puts its own icon on the Android home screen (AppShortcut), so each iOS app
+     * can be launched like a separate Android app while sharing the one iOS system.
+     */
+    private void containerApps(Device current) {
+        java.util.List<IosApps.Entry> apps = IosApps.scan(new java.io.File(current.home(this), "root"));
+        if (apps.isEmpty()) {
+            LinearLayout g = group(getString(R.string.apps_container));
+            ui.paragraph(g, getString(R.string.apps_empty));
+            return;
+        }
+        LinearLayout mine = null, builtins = null;
+        for (IosApps.Entry e : apps) {
+            if (e.builtin) {
+                if (builtins == null) builtins = group(getString(R.string.apps_builtin));
+            } else if (mine == null) mine = group(getString(R.string.apps_container));
+            row(e.builtin ? builtins : mine, e.label, e.bundleId, v -> appMenu(e));
+        }
+    }
+
+    /** One container app's choices: open it now, or pin it on the Android home screen as its own app. */
+    private void appMenu(IosApps.Entry e) {
+        Dialogs.Builder dialog = Dialogs.builder(this)
+                .setTitle(e.label)
+                .setMessage(e.bundleId + (e.builtin ? "\n" + getString(R.string.apps_builtin_detail) : ""))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.apps_open, (d, i) -> openContainerApp(e));
+        if (AppShortcut.pinSupported(this))
+            dialog.setNeutralButton(R.string.apps_add_home, (d, i) -> {
+                try {
+                    IosApps.instantiate(Kernel.home(this), e);
+                } catch (IOException ex) {
+                    android.widget.Toast.makeText(this, R.string.apps_instantiate_failed,
+                            android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (!AppShortcut.pin(this, e))
+                    android.widget.Toast.makeText(this, R.string.apps_pin_failed,
+                            android.widget.Toast.LENGTH_LONG).show();
+            });
+        dialog.show();
+    }
+
+    /** Instantiates `e` and opens it: MainActivity boots iOS if needed and lands in the app. */
+    private void openContainerApp(IosApps.Entry e) {
+        try {
+            IosApps.instantiate(Kernel.home(this), e);
+        } catch (IOException ex) {
+            android.util.Log.w("iDroid", "Cannot instantiate " + e.bundleId, ex);
+        }
+        // Slim on: minimal daemon set (Android-backed), straight into the app.
+        boolean slim = getSharedPreferences("panel", MODE_PRIVATE).getBoolean(APPS_SLIM, false);
+        startActivity(slim
+                ? AppShortcut.launchSlimIntent(this, e.bundleId)
+                : AppShortcut.launchIntent(this, e.bundleId));
     }
 
     private void hardware() {

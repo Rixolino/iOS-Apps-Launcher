@@ -717,6 +717,29 @@ final class Installer {
         return signal(new File(Device.PHONE.home(c), "quick-actions.fifo"), command);
     }
 
+    /**
+     * Asks the guest installer daemon to open `bundleId` in iOS (the quick-actions FIFO,
+     * line protocol: 'O' + bundle ID + newline, parsed in guest/installer/idroid-installd.m's
+     * watchControls; 'O' is the one letter none of the single-byte commands use). One write
+     * of the whole line, so the daemon never sees half a bundle ID among its single-command
+     * bytes. False when iOS is not running yet (no reader).
+     */
+    static boolean openApp(Context c, String bundleId) {
+        if (!IosApps.validBundleId(bundleId)) return false;
+        byte[] line = ("O" + bundleId + "\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        File fifo = new File(Device.PHONE.home(c), "quick-actions.fifo");
+        try {
+            FileDescriptor fd = Os.open(fifo.getPath(), OsConstants.O_WRONLY | OsConstants.O_NONBLOCK | OsConstants.O_NOFOLLOW, 0);
+            try {
+                return OsConstants.S_ISFIFO(Os.fstat(fd).st_mode)
+                        && Os.write(fd, line, 0, line.length) == line.length;
+            } finally { Os.close(fd); }
+        } catch (ErrnoException | IOException e) {
+            Log.i(TAG, "Guest app launch unavailable: " + e.getMessage());
+            return false;
+        }
+    }
+
     static boolean checkNetwork(Context c, Device device) {
         return device.ios() && Device.current(c) == device && device.installed(c)
                 && signal(new File(device.home(c), "quick-actions.fifo"), (byte)'D');

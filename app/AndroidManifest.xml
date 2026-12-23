@@ -64,6 +64,14 @@
             </intent-filter>
             <!-- A long press on the app's icon: the settings. -->
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+            <!-- A container instance by link: idroid://app/<bundleId> opens that iOS app
+                 directly (AppShortcut's pinned shortcuts arrive by the OPEN_APP action). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="idroid" android:host="app" />
+            </intent-filter>
         </activity>
         <!-- The settings, in a task of their own: opening them from the launcher's shortcut
              (which clears the task it starts in) leaves iOS's task as it is. -->
@@ -78,6 +86,15 @@
             android:name=".SetupActivity"
             android:exported="false"
             android:theme="@style/Theme.Idroid"
+            android:screenOrientation="portrait" />
+        <!-- The iOS apps container screen: lists the guest's apps without booting iOS.
+             Its own task, like Settings'. -->
+        <activity
+            android:name=".AppsActivity"
+            android:exported="false"
+            android:label="@string/apps_shortcut"
+            android:theme="@style/Theme.Idroid"
+            android:taskAffinity="dev.idroid.panel.apps"
             android:screenOrientation="portrait" />
         <!-- The logs' archives, to the app they are shared with (LogShare). -->
         <provider

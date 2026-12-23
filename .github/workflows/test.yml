@@ -196,6 +196,7 @@ jobs:
             app/src/dev/idroid/panel/FirmwareConnections.java tests/host/FirmwareConnectionsTest.java \
             app/src/dev/idroid/panel/IpaPayload.java app/src/dev/idroid/panel/IpaSpace.java \
             tests/host/IpaSpaceTest.java tests/host/IpaPayloadTest.java \
+            app/src/dev/idroid/panel/IosApps.java tests/android/IosAppsTest.java app/src/dev/idroid/panel/CgbiPng.java tests/android/CgbiPngTest.java \
             app/src/dev/idroid/panel/InstallJobs.java tests/host/InstallJobsTest.java \
             app/src/dev/idroid/panel/MotionAxes.java tests/host/MotionAxesTest.java \
             app/src/dev/idroid/panel/BundleAssets.java tests/host/BundleAssetsTest.java \
@@ -223,7 +224,7 @@ jobs:
           for cls in SileoBootstrapTest PhoneDisplayTest PosterCacheTest MacDesktopTest ScrollPacingTest MacKeyMapTest \
                      ExternalTrackpadTest AvcProtocolTest BluetoothDiscoveryTest BluetoothAttributesTest \
                      BluetoothSinkTest TorchLinkTest FirmwareChunkLogTest \
-                     FirmwareConnectionsTest IpaSpaceTest IpaPayloadTest \
+                     FirmwareConnectionsTest IpaSpaceTest IpaPayloadTest IosAppsTest CgbiPngTest \
                      InstallJobsTest MotionAxesTest BundleAssetsTest FirmwareRangeTest PanelOutboxTest PanelOutputTest \
                      VolumeKeysTest OrientationLockSyncTest IosFileTreeTest SendToAndroidStateTest FirmwareStagingTest \
                      AppCrashesTest \
@@ -551,7 +552,7 @@ jobs:
           time build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" \
             -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" \
             < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
-          rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
+          # fw.ipsw stays for the slim install below, which reads it a second time.
           df -h "$IDROID_LOCAL_DIR"
       - name: Guest tests
         run: |
@@ -559,6 +560,169 @@ jobs:
           IDROID_PREPARE=skip scripts/run.sh /usr/local/bin/hello 2>&1 | tail -20 || true
           # Host tests already ran in the `local` job.
           time IDROID_PREPARE=skip scripts/test-guest.sh --no-host
+      - name: Slim install and slim boot
+        run: |
+          set -o pipefail
+          SLIM_ROOT="$IDROID_LOCAL_DIR/root-slim"
+          SLIM_SCRATCH="$IDROID_LOCAL_DIR/slim-scratch"
+          # The minimal install: only the files a boot for one app needs are extracted.
+          time build/host/fwprep install -slim -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware-slim" \
+            -root "$SLIM_ROOT" -ikernel "$PWD/build/android/ikernel" \
+            < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -30
+          df -h "$IDROID_LOCAL_DIR" | tail -1
+          # Display-only first, on the virgin root: backboardd and essentials only.
+          # (A display boot after a slim boot died in asl double-initialization in
+          # launchd; booting display first separates profile from second-boot state.)
+          build/host/fwprep job -display -root "$SLIM_ROOT" > "$RUNNER_TEMP/fwprep-display.log" 2>&1
+          tail -5 "$RUNNER_TEMP/fwprep-display.log"
+          # The app copies idroid-installd/dns/location binaries into the root at boot;
+          # this job has none, so drop those jobs or launchd spawns missing programs.
+          python3 - "$SLIM_ROOT/System/Library/xpc/launchd.plist" <<'PY'
+          import plistlib, sys
+          p = sys.argv[1]
+          with open(p, 'rb') as f: doc = plistlib.load(f)
+          jobs = doc.get('LaunchDaemons', {})
+          for k in [k for k in jobs if k.startswith('/System/Library/LaunchDaemons/dev.idroid.')]:
+              del jobs[k]
+          with open(p, 'wb') as f: plistlib.dump(doc, f, fmt=plistlib.FMT_BINARY)
+          PY
+          DISPLAY_SCRATCH="$IDROID_LOCAL_DIR/display-scratch"
+          mkdir -p "$DISPLAY_SCRATCH"
+          touch "$RUNNER_TEMP/boot1-marker"
+          git clone --depth 1 https://github.com/blacktop/ipsw "$RUNNER_TEMP/ipsw-src"
+          (cd "$RUNNER_TEMP/ipsw-src" && GOTOOLCHAIN=auto go build -o ~/go/bin/ipsw ./cmd/ipsw)
+          "$IDROID_LOCAL_DIR/ikernel" --root "$SLIM_ROOT" --scratch "$DISPLAY_SCRATCH" \
+            --panel-port 0 --log trap /sbin/launchd > "$RUNNER_TEMP/display-boot.log" 2>&1 &
+          slim_pid=$!
+          sleep 45
+          if ! kill -0 "$slim_pid" 2>/dev/null || grep -q "pid 1 (/sbin/launchd) exits" "$RUNNER_TEMP/display-boot.log"; then
+            echo "display launchd died at boot:"; tail -80 "$RUNNER_TEMP/display-boot.log"; exit 1
+          fi
+          echo "display boot: launchd still alive after 45s"
+          # Dump SpringBoard's threads (SIGQUIT to its host pid) and symbolicate the
+          # main thread against a raw-extracted cryptex cache (the installed slim cache
+          # has its .symbols discarded): if startup finished it idles in kevent wait;
+          # if stuck, the frames name the synchronous XPC call it waits on.
+          python3 -c "
+          import zipfile
+          zipfile.ZipFile('$IDROID_LOCAL_DIR/fw.ipsw').extract('141-09773-235.dmg.aea', '$RUNNER_TEMP')
+          "
+          build/host/fwprep extract "$RUNNER_TEMP/141-09773-235.dmg.aea" "$RUNNER_TEMP/cry" > /dev/null 2>&1
+          SBHOST=$(grep -a 'posix_spawn.*SpringBoard' "$RUNNER_TEMP/display-boot.log" | tail -1 | sed -E 's/.*host ([0-9]+).*/\1/')
+          echo "SpringBoard host pid: $SBHOST"
+          kill -30 "$SBHOST" || true
+          sleep 3
+          grep -a "thread $SBHOST" "$RUNNER_TEMP/display-boot.log" | head -3 || true
+          grep -a -A35 "thread $SBHOST" "$RUNNER_TEMP/display-boot.log" | grep -oE "0x[0-9a-f]+" | sort -u | while read a; do
+            printf '%s ' "$a"
+            ~/go/bin/ipsw dyld a2s "$RUNNER_TEMP/cry/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e" "$a" 2>&1 | tail -n 1
+          done || true
+          kill "$slim_pid" 2>/dev/null || true
+          tail -20 "$RUNNER_TEMP/display-boot.log"
+          grep -a "com.apple.SpringBoard" "$SLIM_ROOT/private/var/log/com.apple.xpc.launchd/launchd.log" | tail -5 || true
+          echo "--- files the first boot changed in the root ---"
+          find "$SLIM_ROOT" -newer "$RUNNER_TEMP/boot1-marker" -type f 2>/dev/null | head -60 || true
+          # Then slim on the same root (re-prune from .orig, fresh scratch), with the
+          # Data disk image reset: a second boot on the image the killed display boot
+          # wrote died in launchd asl double-initialization ("asl fd already
+          # initialized"), and the store lives inside that image, not in host files.
+          build/host/fwprep job -slim -root "$SLIM_ROOT" > "$RUNNER_TEMP/fwprep-slim.log" 2>&1
+          tail -5 "$RUNNER_TEMP/fwprep-slim.log"
+          python3 - "$SLIM_ROOT/System/Library/xpc/launchd.plist" <<'PY'
+          import plistlib, sys
+          p = sys.argv[1]
+          with open(p, 'rb') as f: doc = plistlib.load(f)
+          jobs = doc.get('LaunchDaemons', {})
+          for k in [k for k in jobs if k.startswith('/System/Library/LaunchDaemons/dev.idroid.')]:
+              del jobs[k]
+          with open(p, 'wb') as f: plistlib.dump(doc, f, fmt=plistlib.FMT_BINARY)
+          PY
+          # Where did the first boot leave its asl/log state?
+          find "$SLIM_ROOT/private/var/log" "$SLIM_ROOT/Library/Logs" -type f 2>/dev/null | head -40 || true
+          ls -la "$SLIM_ROOT/private/var/log" 2>/dev/null | head -20 || true
+          # Clear it from inside the guest (the Data view ikernel mounts), host-side too.
+          # Stale sockets in private/var/run (left by the killed boot) go as well: the
+          # asl double-init may come from launchd re-opening a socket file that the
+          # previous boot left bound.
+          find "$SLIM_ROOT/private/var/run" -type s -print -delete 2>/dev/null || true
+          ls -la "$SLIM_ROOT/private/var/run" 2>/dev/null | head -30 || true
+          mkdir -p "$IDROID_LOCAL_DIR/asl-clean-scratch"
+          timeout 30 "$IDROID_LOCAL_DIR/ikernel" --root "$SLIM_ROOT" \
+            --scratch "$IDROID_LOCAL_DIR/asl-clean-scratch" --panel-port 0 \
+            /usr/bin/rm -rf /private/var/log/asl /private/var/log/asl.db \
+            /private/var/db/diagnostics /Library/Logs/asl \
+            /private/var/db/com.apple.xpc.launchd \
+            /private/var/run 2>&1 | tail -5 || true
+          rm -rf "$SLIM_ROOT/private/var/db/com.apple.xpc.launchd"
+          mkdir -p "$SLIM_SCRATCH"
+          "$IDROID_LOCAL_DIR/ikernel" --root "$SLIM_ROOT" --scratch "$SLIM_SCRATCH" \
+            --panel-port 0 /sbin/launchd > "$RUNNER_TEMP/slim-boot.log" 2>&1 &
+          slim_pid=$!
+          sleep 60
+          if ! kill -0 "$slim_pid" 2>/dev/null || grep -q "pid 1 (/sbin/launchd) exits" "$RUNNER_TEMP/slim-boot.log"; then
+            echo "slim launchd died at boot:"; tail -80 "$RUNNER_TEMP/slim-boot.log"; exit 1
+          fi
+          echo "slim boot: launchd still alive after 60s"
+          kill "$slim_pid" 2>/dev/null || true
+          tail -20 "$RUNNER_TEMP/slim-boot.log"
+          rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
+      - name: Remote slim install (HTTP range extraction)
+        run: |
+          set -o pipefail
+          pkill -f ikernel || true
+          sleep 2
+          rm -rf "$IDROID_LOCAL_DIR/root-slim" "$IDROID_LOCAL_DIR/slim-scratch" \
+            "$IDROID_LOCAL_DIR/display-scratch" "$IDROID_LOCAL_DIR/asl-clean-scratch" || true
+          df -h "$IDROID_LOCAL_DIR" | tail -1
+          # The minimal download: fwprep reads the IPSW by ranges and extracts only the
+          # slim-filtered paths, so most of the 11 GB archive is never fetched. The
+          # fetched-bytes line at the end is the evidence.
+          time build/host/fwprep install -remote-ipsw "$IPSW_URL" -slim \
+            -firmware "$IDROID_LOCAL_DIR/firmware-remote" \
+            -root "$IDROID_LOCAL_DIR/root-remote" -ikernel "$PWD/build/android/ikernel" \
+            2>&1 | grep -E "fwprep:|step|error" | tail -20
+          test -s "$IDROID_LOCAL_DIR/root-remote/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e"
+          test -e "$IDROID_LOCAL_DIR/root-remote/sbin/launchd"
+          du -sh "$IDROID_LOCAL_DIR/root-remote"
+      - name: Frameworks-only boot (single app executable, experimental)
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/fw-scratch"
+          # The app's executable alone, no launchd: dyld loads the frameworks from the
+          # shared cache in-process. A GUI app will likely die at the first missing
+          # service (backboardd, sandboxd, ...): this step's log is the evidence of
+          # which one, so it never fails the job. Maps first (the app seen trapping on
+          # device), Preferences as the fallback path if it is not in this root.
+          APP=$(find "$IDROID_LOCAL_DIR/root" -path '*.app/Maps' -type f | head -1)
+          if [ -n "$APP" ]; then APP=${APP#"$IDROID_LOCAL_DIR/root"}; else APP=/Applications/Preferences.app/Preferences; fi
+          echo "frameworks-only app: $APP"
+          timeout 45 "$IDROID_LOCAL_DIR/ikernel" --root "$IDROID_LOCAL_DIR/root" \
+            --scratch "$RUNNER_TEMP/fw-scratch" --panel-port 0 \
+            --log trap,missing,load,path "$APP" \
+            > "$RUNNER_TEMP/fw-boot.log" 2>&1 || true
+          echo "frameworks-only done (124 = still running when the timeout killed it)"
+          grep -E "cannot load|errno|abort|exits, status|panic" "$RUNNER_TEMP/fw-boot.log" | head -25
+          echo "--- last lines ---"
+          tail -40 "$RUNNER_TEMP/fw-boot.log"
+      - name: Symbolicate the SpringBoard hang frames (device dump)
+        continue-on-error: true
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          git clone --depth 1 https://github.com/blacktop/ipsw "$RUNNER_TEMP/ipsw-src"
+          (cd "$RUNNER_TEMP/ipsw-src" && go build -o ~/go/bin/ipsw ./cmd/ipsw)
+          CACHE="$IDROID_LOCAL_DIR/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e"
+          for a in \
+            0x23c53ecd4 0x23c542308 0x23c542228 0x23c542074 0x1aef8d89c 0x1aef8dce8 \
+            0x1805b3ae0 0x180b18e34 0x180afd9e4 0x180b59f00 \
+            0x1aef73ac4 0x1aef824e0 0x1aef81fcc 0x18e9289e4 0x1aef71ccc 0x1aef8bfb4 0x1aef7a87c \
+            0x180b7e184 0x2979c836c 0x2979c50f8 0x2979c4f98 0x226d8a6f4 0x226d8a864 \
+            0x226d8a830 0x226cb8914 0x226cb84f0 0x226cd2bc8 0x226ccd608 0x184873248 \
+            0x1847ef808 0x1847d60f4 0x184827b6c 0x184827ad8 0x1847d3380 0x18480caa4 \
+            0x226c55030 0x180488524 0x18a0c8de0; do
+            printf '%s ' "$a"
+            ~/go/bin/ipsw dyld a2s "$CACHE" "$a" 2>&1 | tail -n 1
+          done
       - name: Wallpaper preview and ABI tests
         run: |
           # This job pins the iPhone cache. A missing overlay must fail the test.

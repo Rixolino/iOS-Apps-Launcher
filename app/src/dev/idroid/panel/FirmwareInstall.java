@@ -121,6 +121,17 @@ final class FirmwareInstall {
                     "-device", device.model)
                     .directory(home)
                     .redirectError(new File(home, "fwprep.log"));
+            // Minimal install (Settings > Apps slim toggle): only the files a boot for
+            // one app needs — cache, frameworks, minimal daemon tables — are extracted.
+            // With no local IPSW chosen, the install reads the IPSW by HTTP ranges
+            // instead: only those files' blocks are fetched, not the whole archive.
+            boolean slim = device.ios() && context.getSharedPreferences("panel", android.content.Context.MODE_PRIVATE)
+                    .getBoolean(SettingsActivity.APPS_SLIM, false);
+            if (slim) b.command().add("-slim");
+            if (slim && fd == null) {
+                b.command().add("-remote-ipsw");
+                b.command().add(device.ipswUrl);
+            }
             if (fd != null) {
                 try { Os.lseek(fd.getFileDescriptor(), 0, OsConstants.SEEK_SET); }
                 catch (android.system.ErrnoException e) { throw new IOException("Select a local, seekable IPSW file", e); }

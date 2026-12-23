@@ -367,6 +367,7 @@ public final class MainActivity extends Activity {
             homeReady = new HomeReady(this, panel, new GuestShare(this, device.home(this)), () -> {
                 if (orientationLock != null) orientationLock.onHomeReady();
                 runOnUiThread(bluetooth::reconcile);
+                launchPendingApp();  // a container instance's app, once SpringBoard is up
             });
         }
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
@@ -399,6 +400,18 @@ public final class MainActivity extends Activity {
         else if (Build.VERSION.SDK_INT >= 33) takeBack();
         if (!watch) Installer.recover(this);
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
+        handleOpenApp(getIntent());  // a container instance's shortcut or idroid://app/<id> link
+        // Slim with no app asked for (launcher icon, end of setup): there is no Home
+        // Screen to land on, so the apps screen comes to the front instead; the slim
+        // system keeps booting underneath for the app the user picks there.
+        if (savedInstanceState == null && Device.current(this).ios()
+                && (getSharedPreferences("panel", MODE_PRIVATE).getBoolean(SettingsActivity.APPS_SLIM, false)
+                || getSharedPreferences("panel", MODE_PRIVATE).getBoolean(SettingsActivity.APPS_DISPLAY, false))) {
+            android.content.Intent intent = getIntent();
+            boolean opensApp = intent != null && (intent.getStringExtra(AppShortcut.EXTRA_BUNDLE) != null
+                    || intent.getData() != null);
+            if (!opensApp) AppsActivity.open(this);
+        }
         if (device == Device.PHONE) {
             quickActions = new GuestQuickActions(this, panel);
             bootHelp = new BootHelp(this);
@@ -418,6 +431,145 @@ public final class MainActivity extends Activity {
         if (hasWindowFocus()) GuestClipboard.onPanelFocus(this);
         Installer.handle(this, intent);
         handleQuickActions(intent);
+        handleOpenApp(intent);
+    }
+
+    /** The bundle a container shortcut (or idroid://app/<id> link) asked to open, until SpringBoard takes it. */
+    private volatile String pendingApp;
+
+    /**
+     * A pinned container shortcut (AppShortcut), a Settings row or an idroid://app/<bundleId>
+     * link: remember the bundle and open it once iOS's Home Screen is up (launchPendingApp,
+     * from HomeReady's callback). Booting iOS when it is off is onStart's ordinary work.
+     */
+    private void handleOpenApp(android.content.Intent intent) {
+        if (intent == null || !Device.current(this).ios()) return;
+        String bundle = null;
+        if (AppShortcut.ACTION.equals(intent.getAction())) bundle = intent.getStringExtra(AppShortcut.EXTRA_BUNDLE);
+        else if (android.content.Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null
+                && "idroid".equals(intent.getData().getScheme())
+                && "app".equals(intent.getData().getHost())
+                && intent.getData().getPathSegments().size() > 0)
+            bundle = intent.getData().getPathSegments().get(0);
+        if (!IosApps.validBundleId(bundle)) return;
+        setInstanceTaskDescription(intent, bundle);
+        // Frameworks-only mode: ikernel boots the app's executable alone — no launchd,
+        // no daemons; dyld loads the frameworks from the shared cache in-process.
+        String guestExe = intent.getStringExtra(AppShortcut.EXTRA_GUEST_EXE);
+        if (guestExe != null && guestExe.startsWith("/") && !guestExe.contains("..")) {
+            final android.content.Context app = getApplicationContext();
+            new Thread(() -> Kernel.bootFrameworkOnly(app, guestExe), "frameworks-only boot").start();
+            return;
+        }
+        // Slim and display-only modes: launchd with a reduced job set (slim: essential
+        // and Android-backed daemons; display: backboardd and essentials only), no
+        // SpringBoard — so no home-ready to wait for; the app is opened by retrying the
+        // daemon's launch command instead. A running fuller system is restarted first
+        // (GuestFiles applies -slim/-display to the job cache on that boot); after the
+        // restart this activity is recreated with the same intent and bootedSlim() is
+        // true, so there is no loop.
+        boolean displayOnly = "true".equals(intent.getStringExtra(AppShortcut.EXTRA_DISPLAY));
+        if (displayOnly || "true".equals(intent.getStringExtra(AppShortcut.EXTRA_SLIM))) {
+            pendingApp = bundle;
+            // The boot also reads this preference (GuestFiles: fwprep job -slim/-display).
+            getSharedPreferences("panel", MODE_PRIVATE).edit()
+                    .putBoolean(SettingsActivity.APPS_SLIM, !displayOnly)
+                    .putBoolean(SettingsActivity.APPS_DISPLAY, displayOnly).apply();
+            final String target = bundle;
+            final android.content.Context app = getApplicationContext();
+            new Thread(() -> {
+                if (Kernel.ensureReduced(app, displayOnly) == Kernel.State.RUNNING)
+                    launchSlimApp(app, target);
+                else android.util.Log.w("iDroid", "Cannot boot reduced profile for " + target);
+            }, "slim boot").start();
+            return;
+        }
+        pendingApp = bundle;
+        // Coming from a slim boot: a normal open wants the whole system back first
+        // (the restart recreates this activity, which asks again with the same intent).
+        // The reduced profile is also cleared when iOS is off: a preference left by an
+        // earlier slim/display launch would otherwise shape this boot, and a slim boot
+        // never reports home-ready.
+        boolean restore = Kernel.bootedSlim() || Kernel.bootedFramework();
+        getSharedPreferences("panel", MODE_PRIVATE).edit()
+                .putBoolean(SettingsActivity.APPS_SLIM, false)
+                .putBoolean(SettingsActivity.APPS_DISPLAY, false).apply();
+        if (restore) {
+            final android.content.Context app = getApplicationContext();
+            new Thread(() -> Kernel.restartPhone(app), "slim restore").start();
+            return;
+        }
+        launchPendingApp();
+    }
+
+    /**
+     * This app instance's own identity in Android recents: its label and icon (from the
+     * instance intent AppShortcut made), instead of the app's generic task entry. Apple
+     * components are untouched: this only names the Android task wrapping the launch.
+     */
+    private void setInstanceTaskDescription(android.content.Intent intent, String bundle) {
+        String label = intent.getStringExtra(AppShortcut.EXTRA_LABEL);
+        if (label == null || label.isEmpty()) label = bundle;
+        android.graphics.Bitmap icon = null;
+        String path = intent.getStringExtra(AppShortcut.EXTRA_ICON);
+        if (path != null) {
+            icon = AppIcons.load(new java.io.File(path));
+            if (icon != null && icon.getWidth() > 0 && (icon.getWidth() != 144 || icon.getHeight() != 144))
+                icon = android.graphics.Bitmap.createScaledBitmap(icon, 144, 144, true);
+        }
+        if (icon == null) {
+            android.graphics.drawable.BitmapDrawable d = null;
+            try {
+                android.graphics.drawable.Drawable dr = getResources().getDrawable(R.mipmap.ic_launcher, getTheme());
+                if (dr instanceof android.graphics.drawable.BitmapDrawable)
+                    d = (android.graphics.drawable.BitmapDrawable) dr;
+            } catch (RuntimeException ignored) { }
+            icon = d != null ? d.getBitmap() : null;
+        }
+        android.app.ActivityManager.TaskDescription td;
+        if (Build.VERSION.SDK_INT >= 28) td = new android.app.ActivityManager.TaskDescription(label, icon, 0);
+        else td = new android.app.ActivityManager.TaskDescription(label, icon);
+        setTaskDescription(td);
+    }
+
+    /**
+     * Slim/display launch: retry Installer.openApp until the app is likely up.
+     * Display mode keeps SpringBoard running, so wait for its home-ready signal
+     * before asking it to transition to the app scene. A successful FIFO write only
+     * means idroid-installd received the command, not that FrontBoard created the
+     * scene, so keep retrying a few times after the first accepted command.
+     */
+    private void launchSlimApp(android.content.Context app, String bundle) {
+        int accepted = 0;
+        for (int i = 0; i < 180 && !isDestroyed() && bundle.equals(pendingApp); i++) {
+            boolean ready = HomeReady.isSince(app, 0);
+            // Framework-only boots have no SpringBoard/home-ready; slim/display boots do.
+            boolean canOpen = ready || (!Kernel.bootedDisplay() && (Kernel.bootedSlim() || Kernel.bootedFramework()));
+            if (canOpen && Installer.openApp(app, bundle)) {
+                accepted++;
+                // In display mode SpringBoard handles a single launch transition; sending
+                // more commands while it runs triggers SBS launch=6 (in progress).
+                if (Kernel.bootedDisplay() || accepted >= 3) break;
+            }
+            try { Thread.sleep(accepted > 0 ? 2000 : 1000); } catch (InterruptedException e) { return; }
+        }
+        if (bundle.equals(pendingApp)) pendingApp = null;
+    }
+
+    /** Opens the remembered bundle in iOS when SpringBoard is up; retries while its daemon picks up the FIFO. */
+    private void launchPendingApp() {
+        String bundle = pendingApp;
+        if (bundle == null || isFinishing() || isDestroyed()) return;
+        if (!HomeReady.isSince(this, 0)) return;  // the HomeReady callback calls this again when it is
+        pendingApp = null;
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            for (int i = 0; i < 30 && !isDestroyed(); i++) {
+                if (Installer.openApp(app, bundle)) return;
+                try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
+            }
+            android.util.Log.w("iDroid", "iOS app " + bundle + " did not open (daemon not answering)");
+        }, "open ios app").start();
     }
 
     private void handleQuickActions(android.content.Intent intent) {
@@ -1071,6 +1223,10 @@ public final class MainActivity extends Activity {
             getSystemService(android.hardware.input.InputManager.class).registerInputDeviceListener(inputDevices, volumeHandler);
             inputDevicesChanged();
         }
+        // Link readers reconnect until the guest is ready. Start them independently
+        // of the boot lock and optional service initialization.
+        startLink.start(PanelLink.socketPath(app));
+        startSound.start(app, AudioLink.socketPath(app));
         new Thread(() -> {  // (it looks for a running system at its panel socket first)
             boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
             BootStats previous = Kernel.stats;
@@ -1084,6 +1240,15 @@ public final class MainActivity extends Activity {
                     runOnUiThread(() -> showBootFailure(startLink, state, gpu));
                     return;
                 }
+                // Attach the panel before starting optional Android services.
+                BootStats current = Kernel.stats;
+                panel.observe(startLink, current, previous != current);
+                if (homeReady != null) {
+                    synchronized (homeReady) {
+                        if (!startLink.stopped()) homeReady.start();
+                    }
+                }
+                android.util.Log.i("iDroid", "panel readers attached");
                 BackgroundService.start(app);
             }
             // The Mac has no SendToAndroid poller. Refresh Android's cached roots after repair.
@@ -1096,20 +1261,11 @@ public final class MainActivity extends Activity {
                     mic.focus(resumed && hasWindowFocus() && !isInPictureInPictureMode());
                 });
             }
-            BootStats current = Kernel.stats;
-            panel.observe(startLink, current, previous != current);
-            if (orientationLock != null) orientationLock.onBootObserved(current, previous != current);
-            startLink.start(PanelLink.socketPath(app));
-            startSound.start(app, AudioLink.socketPath(app));
-            if (homeReady != null) {
-                // A new boot has now removed the previous marker. onStop retires the link
-                // before stopping these watches; check it under the same lock as stop().
-                synchronized (homeReady) {
-                    if (!startLink.stopped()) homeReady.start();
-                }
-            }
+            if (orientationLock != null) orientationLock.onBootObserved(Kernel.stats, previous != Kernel.stats);
             panel.clearFailure(first || Kernel.started());
-            if (first)
+            // Slim/frameworks-only boots have no SpringBoard, so IconState.plist never
+            // appears and firstBoot would say "first time" on every boot: not this boot.
+            if (first && !Kernel.bootedSlim() && !Kernel.bootedFramework())
                 panel.setStatus(app.getString(R.string.status_first_boot), app.getString(R.string.status_first_boot_detail));
             if (Kernel.started()) watchBoot(app);
         }, "boot").start();

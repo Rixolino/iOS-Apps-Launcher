@@ -12,4 +12,16 @@
             android:targetPackage="dev.idroid.panel"
             android:targetClass="dev.idroid.panel.SettingsActivity" />
     </shortcut>
+    <!-- The iOS apps container: every iOS app (Settings' Apps page, APPS_ACTION). -->
+    <shortcut
+        android:shortcutId="ios-apps"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_settings"
+        android:shortcutShortLabel="@string/apps_shortcut"
+        android:shortcutLongLabel="@string/apps_shortcut">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="dev.idroid.panel"
+            android:targetClass="dev.idroid.panel.AppsActivity" />
+    </shortcut>
 </shortcuts>

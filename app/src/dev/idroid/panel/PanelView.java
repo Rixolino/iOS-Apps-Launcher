@@ -1289,6 +1289,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     /** iOS is there with its Home Screen (or should be by now). Holds lock. */
     private boolean up(long now) {
         if (mac) return connected && (DisplayLink.frames() + linkFrames > 0 || now - connectedAt >= readyAtLatest);
+        // Slim and frameworks-only: no SpringBoard, so no home-ready will ever arrive.
+        // The first frame (or a short grace) is the ready signal, not the 120 s timeout.
+        if (Kernel.bootedSlim() || Kernel.bootedFramework())
+            return connected && (DisplayLink.frames() + linkFrames > 0 || now - connectedAt >= 15_000);
         return BootWait.panelReady(connected, ready, bootShown, now - connectedAt, readyAtLatest);
     }
 
@@ -1578,6 +1582,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     @Override
     public void onConnection(PanelLink source, int connection) {
+        android.util.Log.i("iDroid", "panel connection: " + connection);
         boolean isConnected = connection != 0;
         ReadyRedraw previous, next;
         synchronized (lock) {
@@ -1624,6 +1629,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** Whether iOS's Home Screen is up, its boot screen gone (HomeReady). Any thread. */
     void onReady(boolean isReady, long markerStamp) {
+        android.util.Log.i("iDroid", "panel home ready: " + isReady);
         boolean respringResync = false;
         synchronized (lock) {
             long now = SystemClock.uptimeMillis();

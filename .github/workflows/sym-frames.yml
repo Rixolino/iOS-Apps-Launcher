@@ -1,0 +1,58 @@
+# Simboleggia gli indirizzi del dump thread di SpringBoard (dal telefono) contro la
+# dyld shared cache del firmware, per nominare la funzione/servizio su cui si blocca.
+# Solo dispatch manuale.
+name: Symbolicate frames
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sym:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+      - name: Build host fwprep
+        run: scripts/build-fwprep.sh host
+      - name: Download IPSW and extract the OS cryptex
+        run: |
+          if ! command -v aria2c >/dev/null; then
+            sudo apt-get update -q && sudo apt-get install -y -q aria2
+          fi
+          mkdir -p work/sym
+          aria2c -x 8 -s 8 -k 16M --file-allocation=none --max-tries=5 --retry-wait=3 \
+            --console-log-level=warn --summary-interval=0 \
+            -d work/sym -o fw.ipsw \
+            "https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw"
+          python3 -c "
+          import zipfile
+          zipfile.ZipFile('work/sym/fw.ipsw').extract('141-09773-235.dmg.aea', 'work/sym')
+          "
+          build/host/fwprep extract work/sym/141-09773-235.dmg.aea work/sym/cry 2>&1 | tail -2
+          ls work/sym/cry/System/Library/Caches/com.apple.dyld/ | head
+      - name: Build ipsw and symbolicate
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          git clone --depth 1 https://github.com/blacktop/ipsw "$RUNNER_TEMP/ipsw-src"
+          (cd "$RUNNER_TEMP/ipsw-src" && go build -o ~/go/bin/ipsw ./cmd/ipsw)
+          CACHE="$PWD/work/sym/cry/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e"
+          for a in \
+            0x23c53ecd4 0x23c542308 0x23c542228 0x23c542074 0x1aef8d89c 0x1aef8dce8 \
+            0x1805b3ae0 0x180b18e34 0x180afd9e4 0x180b59f00 \
+            0x1aef73ac4 0x1aef824e0 0x1aef81fcc 0x18e9289e4 0x1aef71ccc 0x1aef8bfb4 0x1aef7a87c \
+            0x180b7e184 0x2979c836c 0x2979c50f8 0x2979c4f98 0x226d8a6f4 0x226d8a864 \
+            0x226d8a830 0x226cb8914 0x226cb84f0 0x226cd2bc8 0x226ccd608 0x184873248 \
+            0x1847ef808 0x1847d60f4 0x184827b6c 0x184827ad8 0x1847d3380 0x18480caa4 \
+            0x226c55030 0x180488524 0x18a0c8de0 0x187eefa30 0x187eef978 \
+            0x180405df4 0x1898b829c; do
+            printf '%s ' "$a"
+            ~/go/bin/ipsw dyld a2s "$CACHE" "$a" 2>&1 | tail -n 1
+          done

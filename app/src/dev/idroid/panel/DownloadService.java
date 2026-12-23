@@ -120,6 +120,14 @@ public final class DownloadService extends Service {
                 } else if (local != null) {
                     installing = new FirmwareInstall(this, local);
                     if (!cancelled && !Kernel.hasFirmware(this)) installing.run();
+                } else if (FirmwareDownload.slim(this)) {
+                    // Minimal install reads the IPSW by HTTP ranges and extracts only
+                    // the kept paths: there is no member download phase to run first.
+                    FirmwareDownload.status.phase = FirmwareDownload.Phase.DONE;
+                    if (!cancelled && !Kernel.hasFirmware(this)) {
+                        installing = new FirmwareInstall(this);
+                        if (!cancelled) installing.run();
+                    }
                 } else {
                     if (!FirmwareDownload.downloaded(this)) d.run();
                     else FirmwareDownload.status.phase = FirmwareDownload.Phase.DONE;

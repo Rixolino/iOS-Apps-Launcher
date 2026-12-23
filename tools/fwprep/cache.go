@@ -79,6 +79,30 @@ func adrpAdd(pc uint64, r uint32, addr uint64) (uint32, uint32) {
 // instructions without having them here). New ones go here; `fwprep cache -patch-only` adds them to
 // a prepared cache.
 var codePatches = []codePatch{
+
+	// Restore the membership test on installations with the old cleanup bypass.
+	{phone: true, addr: 0x226AD205C, expect: []uint32{0x14000016},
+		words: []uint32{0x370002C0}},
+	// When the completed layout is absent from the rebuilt list, insert it
+	// into the backing ordered collection and rebuild the list before cleanup.
+	// These are the same operations used by _addAppLayoutToFront:removeAppLayout:.
+	{phone: true, addr: 0x226AD2060, sum: "bf329e61c714058a67c437042acb644845657b3384683917c7846ebbb0b57e3a",
+		words: []uint32{0xF94047E8, 0xF9408100, 0xAA1703E2,
+			branch(0x226AD206C, 0x2280CF4B0) | 0x80000000,
+			0xF94047E0, branch(0x226AD2074, 0x2280BF560) | 0x80000000,
+			branch(0x226AD2078, 0x226AD20B4), 0xD503201F, 0xD503201F}},
+	// UIKit resolves dictation synchronously while constructing keyboard views.
+	// On a reduced boot this can block SpringBoard in an XPC reply wait.
+	// Report dictation unavailable so keyboard setup can continue.
+	{phone: true, addr: 0x184E4CE88, expect: []uint32{0xD503237F, 0xD10183FF},
+		words: []uint32{0x52800000, 0xD65F03C0}},
+
+	// SystemConfiguration retries a synchronous XPC request forever when the
+	// reply is null. SpringBoard can enter this loop while resolving dictation
+	// availability during a reduced boot. Return through the existing null
+	// result cleanup path; the caller already handles a null result.
+	{phone: true, addr: 0x2CA6E0FA8, expect: []uint32{0xB4FFFFA0},
+		words: []uint32{cbz64(0x2CA6E0FA8, 0, 0x2CA6E10C4)}},
 	// QuartzCore: no Metal device exists, so the window server composites in software.
 	// CA::WindowServer::AccelServer::renderer() becomes a jump to Server::sw_renderer()
 	// (the CPU renderer every server carries); render_update/render_surface take whatever
@@ -1392,7 +1416,7 @@ func patchCache(dir string) error {
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
 	watchCachePatchVersion = "2\n"       // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-10\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time
+	phoneCachePatchVersion = "phone-16\n" // 16: restore missing completed layouts to the backing collection
 )
 
 func refreshCachePatches(root string) error {

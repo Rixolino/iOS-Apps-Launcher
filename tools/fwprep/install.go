@@ -109,10 +109,78 @@ func installEntries(system bool, cacheDir string) entryFilter {
 	}
 }
 
+// slimKeepEntry decides which entries of a volume a slim install extracts: only what
+// ikernel needs to boot a program and run one app — the dyld shared cache and its
+// directory, the framework bundles, CoreServices (SystemVersion, launchd's job cache
+// under xpc), the launch daemon/agent tables, sandbox profiles, fonts, TextInput (the
+// software keyboard's resources, which UIKit loads for text fields), Filesystems (the
+// /sbin tools are symlinks into apfs.fs & friends: newfs_apfs formats the Data disk at
+// install time), BackBoard (backboardd aborts at boot without its
+// EventProcessorConfiguration.plist), the runtime libraries and libexec daemons under
+// usr, and the Data skeleton under private/var.
+// Everything Apple ships beyond that (personalization assets, the preference
+// bundles UI, linguistic data, ...) is not extracted at all; the built-in apps stay
+// (SpringBoard enumerates them to finish startup). Nothing extracted is modified:
+// the cache patching afterwards is the same one a full install does. A slim root is
+// one-way: without the built-in apps (SpringBoard among them) only a slim boot fits
+// it; the full system needs a full install again.
+func slimKeepEntry(dir, name string) bool {
+	switch dir {
+	case "":
+		switch name {
+		case "System", "usr", "Library", "private", "etc", "bin", "sbin", "var", "tmp", "Applications":
+			return true
+		}
+		return false
+	case "System":
+		// Applications stays: SpringBoard enumerates the built-in apps from there to
+		// finish startup (without them it hangs on the boot logo in slim/display).
+		return name == "Library" || name == "Cryptexes" || name == "Applications"
+	case "System/Library":
+		switch name {
+		case "Caches", "CoreServices", "Frameworks", "PrivateFrameworks", "xpc", "LifecyclePolicy", "HIDPlugins",
+			"LaunchDaemons", "LaunchAgents", "Sandbox", "Fonts", "TextInput", "Filesystems", "BackBoard":
+			return true
+		}
+		return false
+	case "System/Library/Caches":
+		return name == "com.apple.dyld"
+	case "usr":
+		// sbin included: distnoted (kept in slim/display) lives in /usr/sbin, and a
+		// slim boot without it logs "No such file or directory" for the job forever.
+		// bin included: /usr/bin/log is how a stuck boot is diagnosed on device.
+		switch name {
+		case "lib", "libexec", "sbin", "share", "bin":
+			return true
+		}
+		return false
+	case "private":
+		// etc holds passwd/group: launchd aborts ("unable to resolve 'mobile'") at boot
+		// without them. var is the Data skeleton prepareData builds on.
+		return name == "var" || name == "etc"
+	case "Library":
+		return name == "Apple"
+	}
+	return true
+}
+
+func slimEntryFilter(base entryFilter) entryFilter {
+	return func(dir string, entries []apfs.Entry) []apfs.Entry {
+		entries = base(dir, entries)
+		return slices.DeleteFunc(entries, func(e apfs.Entry) bool {
+			return !slimKeepEntry(dir, e.Name)
+		})
+	}
+}
+
 // Rebase and rewrite each subcache while its pages are still hot. Waiting for the
 // entire volume to be written can cost a second read of several GB on a phone.
-func installOptions(dest string, system bool, cacheDir string) extractOptions {
-	opts := extractOptions{filter: installEntries(system, cacheDir)}
+func installOptions(dest string, system bool, cacheDir string, slim bool) extractOptions {
+	filter := installEntries(system, cacheDir)
+	if slim {
+		filter = slimEntryFilter(filter)
+	}
+	opts := extractOptions{filter: filter}
 	if cacheDir != "" {
 		prefix := filepath.Join(dest, cacheDir) + "/"
 		host := HostOptions()
@@ -136,6 +204,8 @@ func install(args []string) error {
 	local := fl.Bool("local-ipsw", false, "read a seekable IPSW on stdin or a passed descriptor")
 	socket := fl.String("local-ipsw-socket", "", "private Unix socket for IPSW descriptor")
 	keep := fl.Bool("keep", false, "keep the images afterwards")
+	slim := fl.Bool("slim", false, "install only the files ikernel needs to boot one app (no built-in apps, no App cryptex)")
+	remote := fl.String("remote-ipsw", "", "URL of the IPSW to read by HTTP ranges (with -slim, only the kept paths' blocks are fetched)")
 	device := fl.String("device", phoneDevice, "the device the firmware is for")
 	fl.Parse(args)
 	if *firmware == "" || *root == "" || *ikernel == "" {
@@ -145,9 +215,16 @@ func install(args []string) error {
 	if !ok {
 		return fmt.Errorf("no firmware known for %s", *device)
 	}
+	if *slim && (fw.cryptexImage == "" || *device == macDevice) {
+		return fmt.Errorf("slim install is for the iPhone and iPad firmware (the phone's layout)")
+	}
+	if *local && *remote != "" {
+		usage()
+	}
 	img := func(name string) string { return filepath.Join(*firmware, name) }
 	open := func(name string) (*image, error) { return openImage(img(name)) }
-	if *local {
+	var remoteSrc *rangeIPSW
+	if *local || *remote != "" {
 		if err := os.MkdirAll(*firmware, 0700); err != nil {
 			return err
 		}
@@ -160,9 +237,26 @@ func install(args []string) error {
 			}
 			defer source.Close()
 		}
-		archive, err := openLocalIPSW(source, fw)
-		if err != nil {
-			return err
+		var archive *localIPSW
+		if *remote != "" {
+			// Fewer extract workers over the wire: parallel random access thrashes
+			// the AEA segment cache and refetches the same segments repeatedly.
+			workers = 2
+			src, err := openRangeIPSW(*remote)
+			if err != nil {
+				return err
+			}
+			remoteSrc = src
+			archive, err = parseLocalIPSW(src, src.size, fw.members())
+			if err != nil {
+				return err
+			}
+		} else {
+			var err error
+			archive, err = openLocalIPSW(source, fw)
+			if err != nil {
+				return err
+			}
 		}
 		tree, err := archive.tree()
 		if err != nil {
@@ -216,7 +310,7 @@ func install(args []string) error {
 	if fw.cryptexImage == "" {
 		systemCache = iosCacheDir
 	}
-	err = extract(im, "", *root, installOptions(*root, true, systemCache), progressBytes)
+	err = extract(im, "", *root, installOptions(*root, true, systemCache, *slim), progressBytes)
 	im.Close()
 	if err != nil {
 		return fmt.Errorf("system volume: %w", err)
@@ -237,7 +331,7 @@ func install(args []string) error {
 			cryptexRoot = filepath.Join(*root, "System/Volumes/Preboot/Cryptexes/OS")
 			cryptexCache = macCacheDir
 		}
-		err = extract(im, "", cryptexRoot, installOptions(cryptexRoot, false, cryptexCache), progressBytes)
+		err = extract(im, "", cryptexRoot, installOptions(cryptexRoot, false, cryptexCache, *slim), progressBytes)
 		im.Close()
 		if err != nil {
 			return fmt.Errorf("OS cryptex: %w", err)
@@ -255,7 +349,9 @@ func install(args []string) error {
 				}
 			}
 		}
-		if fw.appCryptexImage != "" {
+		// Slim skips the App cryptex: its daemons are not in the slim set, and the job
+		// prune already omits jobs backed by it when it is absent.
+		if fw.appCryptexImage != "" && !*slim {
 			im, err = open(fw.appCryptexImage)
 			if err != nil {
 				return err
@@ -300,7 +396,7 @@ func install(args []string) error {
 		return fmt.Errorf("device identity: %w", err)
 	}
 	treePath := img(fw.deviceTree)
-	if *local {
+	if *local || *remote != "" {
 		treePath += ".local"
 	}
 	if err := installRegistry(*root, treePath); err != nil {
@@ -313,7 +409,7 @@ func install(args []string) error {
 			return fmt.Errorf("macOS data volume: %w", err)
 		}
 	} else {
-		if err := prepareData(*root, *ikernel, false, "no"); err != nil {
+		if err := prepareData(*root, *ikernel, false, "no", *slim); err != nil {
 			return fmt.Errorf("data volume: %w", err)
 		}
 	}
@@ -324,7 +420,10 @@ func install(args []string) error {
 			return err
 		}
 	}
-	if !*keep && !*local {
+	if remoteSrc != nil {
+		fmt.Fprintf(os.Stderr, "fwprep: remote IPSW fetched %d of %d bytes\n", remoteSrc.fetchedBytes(), remoteSrc.size)
+	}
+	if !*keep && !*local && *remote == "" {
 		for _, name := range []string{fw.systemImage, fw.cryptexImage, fw.appCryptexImage} {
 			if name == "" {
 				continue

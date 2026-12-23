@@ -25,7 +25,7 @@ import (
 // a root that has booted (scripts/prepare-data.sh runs it before every boot from a
 // computer): what the system has made since is kept, except where it says otherwise.
 // lockscreen leaves the phone's lock screen as the firmware has it.
-func prepareData(root, ikernel string, lockscreen bool, islandFill string) error {
+func prepareData(root, ikernel string, lockscreen bool, islandFill string, slim bool) error {
 	v := filepath.Join(root, "private/var")
 	devID, err := ensureDeviceIdentity(root)
 	if err != nil {
@@ -126,7 +126,7 @@ func prepareData(root, ikernel string, lockscreen bool, islandFill string) error
 	if err := markMigrated(root, v); err != nil {
 		return err
 	}
-	if err := pruneLaunchdCache(root); err != nil {
+	if err := pruneLaunchdCacheMode(root, slim); err != nil {
 		return err
 	}
 	if err := ensureOwnJobs(root); err != nil {
@@ -800,6 +800,7 @@ func dataCmd(args []string) error {
 	ikernel := fl.String("ikernel", "", "ikernel, which runs the firmware's newfs_apfs for the disk")
 	lockscreen := fl.Bool("lockscreen", false, "keep the phone's lock screen")
 	islandFill := fl.String("island-fill", "no", "yes, no, or keep: draw the idle Dynamic Island pill in SpringBoard")
+	slim := fl.Bool("slim", false, "keep only the essential and Android-backed launch daemons (no SpringBoard)")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
@@ -814,9 +815,32 @@ func dataCmd(args []string) error {
 	if *ikernel == "" {
 		usage()
 	}
-	if err := prepareData(*root, *ikernel, *lockscreen, *islandFill); err != nil {
+	if err := prepareData(*root, *ikernel, *lockscreen, *islandFill, *slim); err != nil {
 		return err
 	}
 	clearSetAside(*root)
 	return nil
+}
+
+// seedSetupDone sets only the Setup Assistant's "already run" keys, keeping the
+// rest of the file (language and locale included).
+func seedSetupDone(root string) error {
+	path := filepath.Join(root, "private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist")
+	prefs := map[string]any{}
+	raw, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err == nil {
+		if _, err := plist.Unmarshal(raw, &prefs); err != nil {
+			return err
+		}
+	}
+	for k, v := range map[string]any{
+		"SetupDone": true, "SetupFinishedAllSteps": true, "SetupState": "SetupUsingAssistant",
+		"SetupVersion": 11, "ForceNoBuddy": true, "setupMigratorVersion": 13,
+	} {
+		prefs[k] = v
+	}
+	return writePlist(path, prefs)
 }

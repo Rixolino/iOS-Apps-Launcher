@@ -116,8 +116,28 @@ enum Device {
 
     /** What is downloaded, in all. */
     long downloadTotal() {
+        return downloadTotal(false);
+    }
+
+    /**
+     * The members a download fetches: in slim (minimal) mode the App cryptex member is
+     * left out — a slim install does not extract it (fwprep install -slim), so fetching
+     * its bytes would be waste. The System and OS cryptex images stay: the shared cache
+     * and frameworks a boot needs live in them, encrypted whole.
+     */
+    String[] downloadMembers(boolean slim) {
+        String app = appCryptex();
+        if (!slim || app == null) return members;
+        java.util.List<String> keep = new java.util.ArrayList<>();
+        for (String m : members) if (!m.equals(app)) keep.add(m);
+        return keep.toArray(new String[0]);
+    }
+
+    long downloadTotal(boolean slim) {
         long n = 0;
-        for (long s : sizes) n += s;
+        for (String m : downloadMembers(slim))
+            for (int i = 0; i < members.length; i++)
+                if (members[i].equals(m)) n += sizes[i];
         return n;
     }
 

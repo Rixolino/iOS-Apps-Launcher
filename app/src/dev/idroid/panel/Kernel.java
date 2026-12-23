@@ -39,6 +39,27 @@ final class Kernel {
     static volatile BootStats stats;
     private static volatile String activeMacPanelSpec;
     private static volatile File lastMacPanelFile;
+    /**
+     * Whether the running boot is slim (Settings > Apps): launchd with only the essential
+     * and Android-backed daemons (fwprep job -slim, applied by GuestFiles at each boot),
+     * with the scene host retained. Set from the profile selected at boot.
+     */
+    private static volatile boolean bootedSlim;
+    private static volatile boolean bootedDisplay;
+
+    /** The reduced profile actually selected for this boot. */
+    static boolean matchesReducedProfile(boolean display) {
+        return bootedSlim && bootedDisplay == display && !bootedFramework;
+    }
+
+    /**
+     * Frameworks-only mode: a guest executable to boot instead of launchd for the next
+     * boot only (the app's own process, frameworks loaded by dyld from the shared cache,
+     * no daemons at all). Set by bootFrameworkOnly, consumed by boot.
+     */
+    private static volatile String singleProgram;
+    private static volatile boolean bootedFramework;  // the running boot is frameworks-only
+
     private static Process process;  // the first ikernel process (launchd), if this app process started it
     private static VideoDecoderLink video;  // owned by this boot, not by an Activity
     private static boolean shuttingDown;  // terminal for this app process, guarded by Kernel.class
@@ -64,6 +85,16 @@ final class Kernel {
     /** Is the firmware's root file system in place (scripts/demo.sh puts it there)? */
     static boolean hasFirmware(Context c) {
         return new File(home(c), "root/sbin/launchd").exists();
+    }
+
+    // Wi-Fi backend initialization can wait on Android services. Keep it outside
+    // the boot lock so panel and audio links can attach immediately.
+    private static void startWifiAsync(Context c) {
+        Context app = c.getApplicationContext();
+        new Thread(() -> {
+            WifiLink.start(app);
+            WifiLink.poke();
+        }, "wifi boot").start();
     }
 
     /** Boots iOS unless it is running already (from this or an earlier app process). */
@@ -95,7 +126,7 @@ final class Kernel {
     private static State boot(Context c, boolean safe) {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         if (process != null && process.isAlive()) {
-            if (Device.current(c).wifiBridge()) WifiLink.start(c);
+            if (Device.current(c).wifiBridge()) startWifiAsync(c);
             return State.RUNNING;
         }
         gpuRequired = false;
@@ -106,6 +137,13 @@ final class Kernel {
         // Only trust the socket when we have no launchd handle (an earlier app process).
         if (process == null && panelAnswers(c)) {
             Device current = Device.current(c);
+            if (current.ios()) {
+                java.util.List<String> profile = lines(new File(home(c), "boot-profile"));
+                String name = profile.isEmpty() ? "" : profile.get(0);
+                bootedSlim = "slim".equals(name) || "display".equals(name);
+                bootedDisplay = "display".equals(name);
+                bootedFramework = "framework".equals(name);
+            }
             if (current == Device.MAC) activeMacPanelSpec = savedMacPanelSpec(c);
             if ((current == Device.PHONE || current == Device.MAC) && video == null)
                 video = VideoDecoderLink.reattach(home(c), current == Device.MAC);
@@ -114,7 +152,7 @@ final class Kernel {
                 synchronized (bootLock) {
                     reattachBoot = ++generation;
                 }
-                WifiLink.start(c);
+                startWifiAsync(c);
                 watchReattached(c.getApplicationContext(), new File(home(c), "ikernel.reboot"), reattachBoot);
             }
             return State.RUNNING;
@@ -139,7 +177,20 @@ final class Kernel {
         new InstallJobs(home).discardPreviews();
         String panelSocket = PanelLink.socketPath(c).getPath();
         java.util.List<String> program = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.run"));
-        if (device == Device.PHONE && program.isEmpty() && panelEnabled(extra, panelSocket))
+        bootedFramework = false;
+        if (!safe && singleProgram != null) {  // frameworks-only: this app's executable, no launchd
+            program = new java.util.ArrayList<>();
+            program.add(singleProgram);
+            singleProgram = null;
+            bootedFramework = true;
+        }
+        // Reduced profiles launch the requested app directly. Do not wait for Home-ready.
+        bootedSlim = !safe && device.ios()
+                && (c.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                        .getBoolean(SettingsActivity.APPS_SLIM, false)
+                || c.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                        .getBoolean(SettingsActivity.APPS_DISPLAY, false));
+        if (device == Device.PHONE && program.isEmpty() && panelEnabled(extra, panelSocket) && !bootedSlim)
             boot.watchPhone(Setup.firstBoot(c));
         String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";
         java.util.List<String> cmd = new java.util.ArrayList<>();
@@ -174,6 +225,9 @@ final class Kernel {
         // Read once so a change during startup takes effect on the next boot.
         File root = new File(home, "root");
         android.content.SharedPreferences panelPrefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
+        bootedSlim = !safe && !bootedFramework && device.ios() && (panelPrefs.getBoolean(SettingsActivity.APPS_SLIM, false)
+                || panelPrefs.getBoolean(SettingsActivity.APPS_DISPLAY, false));
+        bootedDisplay = bootedSlim && panelPrefs.getBoolean(SettingsActivity.APPS_DISPLAY, false);
         boolean camera = device != Device.PHONE || !safe && panelPrefs.getBoolean(CameraLink.ENABLED, true);
         boolean sileoSetting = !safe && device == Device.PHONE
                 && panelPrefs.getBoolean(SileoBootstrap.ENABLED + device.model, false);
@@ -204,10 +258,12 @@ final class Kernel {
                 ? BootStats.resolveDynamicIslandMode(panelPrefs.getString(DYNAMIC_ISLAND, "off"), extra)
                 : "off";
         boolean islandFill = "always".equals(islandMode);
+        final String profile = bootedFramework ? "framework" : bootedDisplay ? "display" : bootedSlim ? "slim" : "full";
         // Guest file staging, fwprep helpers, and locale sync touch different paths from gpu-host
         // startup; overlap them on a worker thread and join before reading camera/Sileo state.
+        java.util.concurrent.atomic.AtomicBoolean jobsReady = new java.util.concurrent.atomic.AtomicBoolean();
         Runnable guestPrep = () -> {
-            GuestFiles.install(c, root, camera, sileoSetting, islandFill);
+            jobsReady.set(GuestFiles.install(c, root, camera, sileoSetting, islandFill, profile));
             syncAppliedSerial(home, bootSerial);
             if (device.ios()) Locales.apply(c, root);  // Android's languages, region, clock format
         };
@@ -224,6 +280,11 @@ final class Kernel {
             } finally {
                 awaitPrep.run();
             }
+        }
+        if (bootedSlim && !jobsReady.get()) {
+            synchronized (boot) { boot.failed = true; }
+            Log.e(TAG, "Cannot prepare reduced launchd profile; see " + new File(home, "fwprep-job.log"));
+            return State.FAILED;
         }
         boolean sileo = sileoSetting && SileoBootstrap.isInstalled(root);
         boolean tweaks = sileo && panelPrefs.getBoolean(SileoBootstrap.TWEAKS_ENABLED + device.model, false);
@@ -314,6 +375,11 @@ final class Kernel {
                     .redirectErrorStream(true)
                     .redirectOutput(new File(home, "ikernel.log"))
                     .start();
+            try (java.io.FileWriter profileFile = new java.io.FileWriter(new File(home, "boot-profile"))) {
+                profileFile.write(bootedFramework ? "framework\n" : bootedDisplay ? "display\n" : bootedSlim ? "slim\n" : "full\n");
+            } catch (IOException e) {
+                Log.w(TAG, "cannot record boot profile", e);
+            }
             synchronized (boot) {
                 boot.launched = android.os.SystemClock.elapsedRealtime();
                 boot.child = process;
@@ -327,8 +393,7 @@ final class Kernel {
             BatteryLink.poke();
             TorchLink.poke();
             if (device.wifiBridge()) {
-                WifiLink.start(c);
-                WifiLink.poke();
+                startWifiAsync(c);
             }
             watchEnd(c.getApplicationContext(), process, ended, thisBoot);
             return State.RUNNING;
@@ -587,13 +652,47 @@ final class Kernel {
     /** Recheck the confirmed boot under the switch lock. The Home signal can beat its observer. */
     static synchronized boolean restartWaitingPhone(Context c, BootStats expected) {
         if (expected == null || expected != stats || process == null || process != expected.child
-                || Device.current(c) != Device.PHONE || !hasFirmware(c)) return false;
+                || Device.current(c) != Device.PHONE || !hasFirmware(c) || bootedSlim || bootedFramework) return false;
         String report = BootDiagnostics.summary(c, expected);
         if (expected.waiting(android.os.SystemClock.elapsedRealtime()) == null || HomeReady.isSince(c, 0))
             return false;
         BootDiagnostics.keepPrevious(c, report);
         restartPhone(c);
         return true;
+    }
+
+    /** Whether the system now running was booted slim (minimal daemon set, no SpringBoard). */
+    static boolean bootedSlim() {
+        return bootedSlim;
+    }
+
+    static boolean bootedDisplay() {
+        return bootedDisplay;
+    }
+
+    /** Whether the system now running is frameworks-only (the app's executable alone, no launchd). */
+    static boolean bootedFramework() {
+        return bootedFramework;
+    }
+
+    /**
+     * Boots `guestExe` as the one guest program instead of launchd (frameworks-only
+     * mode): ends whatever runs and starts that boot. Off the main thread (switchTo
+     * waits for the old panel to go).
+     */
+    static synchronized void bootFrameworkOnly(Context c, String guestExe) {
+        if (Device.current(c) != Device.PHONE || !hasFirmware(c)) return;
+        restart(c);
+        singleProgram = guestExe;
+        boot(c);
+    }
+
+    /** Ensure the requested reduced profile is running before sending a launch command. */
+    static synchronized State ensureReduced(Context c, boolean display) {
+        if (Device.current(c) != Device.PHONE || !hasFirmware(c)) return State.NO_FIRMWARE;
+        boolean running = process != null && process.isAlive() || panelAnswers(c);
+        if (running && !matchesReducedProfile(display)) restart(c);
+        return boot(c);
     }
 
     /** Restarts macOS with freshly resolved panel geometry when desktop settings change. */
@@ -806,6 +905,10 @@ final class Kernel {
 
     /** Powers the phone off: ends every guest process. */
     static synchronized void shutdown() {
+        singleProgram = null;
+        bootedFramework = false;
+        bootedSlim = false;
+        bootedDisplay = false;
         BackgroundService.stop();
         WifiLink.stop();
         ExitReport.finish();

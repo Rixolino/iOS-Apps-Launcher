@@ -46,9 +46,16 @@ import java.util.zip.ZipException;
 final class FirmwareDownload {
     private static final String TAG = "iDroid";
 
+    /** Slim (minimal) mode for this download: the App cryptex member is not fetched. */
+    static boolean slim(Context c) {
+        return c != null && Device.current(c).ios()
+                && c.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                        .getBoolean(SettingsActivity.APPS_SLIM, false);
+    }
+
     /** What is downloaded of the firmware of the device the app is now (Device has its members). */
     static long total(Context c) {
-        return Device.current(c).downloadTotal();
+        return Device.current(c).downloadTotal(slim(c));
     }
 
     enum Phase { IDLE, CONNECTING, DOWNLOADING, WAITING, VERIFYING, PAUSED, DONE, FAILED }
@@ -169,14 +176,14 @@ final class FirmwareDownload {
     }
 
     static boolean downloaded(Context c) {
-        for (String m : Device.current(c).members) if (!file(c, m).exists()) return false;
+        for (String m : Device.current(c).downloadMembers(slim(c))) if (!file(c, m).exists()) return false;
         return true;
     }
 
     /** How much is on the device: what the guide shows before a download starts again. */
     static long have(Context c) {
         long n = 0;
-        for (String m : Device.current(c).members) {
+        for (String m : Device.current(c).downloadMembers(slim(c))) {
             long size = sizeOf(c, m);
             n += file(c, m).exists() ? size : bytes(chunksGot(c, m, size));
         }
@@ -344,6 +351,9 @@ final class FirmwareDownload {
         }
         if (cdSize <= 0 || cdSize > (16 << 20)) throw new Failed("central directory of " + cdSize + " bytes", false);
         ByteBuffer cd = ByteBuffer.wrap(get(cdOffset, (int) cdSize)).order(ByteOrder.LITTLE_ENDIAN);
+        // Slim mode fetches fewer members (no App cryptex): the plan wants only those.
+        java.util.Set<String> wanted = new java.util.HashSet<>(
+                java.util.Arrays.asList(device.downloadMembers(slim(context))));
         List<Member> plan = new ArrayList<>();
         for (int p = 0; p + 46 <= cd.limit() && cd.getInt(p) == 0x02014b50; ) {
             Member m = new Member();
@@ -367,14 +377,15 @@ final class FirmwareDownload {
                 e += 4 + len;
             }
             for (int i = 0; i < device.members.length; i++)
-                if (device.members[i].equals(m.name) && (onlyMember == null || onlyMember.equals(m.name))) {
+                if (device.members[i].equals(m.name) && (onlyMember == null || onlyMember.equals(m.name))
+                        && (onlyMember != null || wanted.contains(m.name))) {
                     if (m.compressedSize != device.sizes[i] || (m.method != 0 && m.method != 8))
                         throw new Failed(m.name + " is not as expected", false);
                     plan.add(m);
                 }
             p += 46 + nameLen + extraLen + commentLen;
         }
-        int expected = onlyMember == null ? device.members.length : 1;
+        int expected = onlyMember == null ? wanted.size() : 1;
         if (plan.size() != expected) throw new Failed("the archive lacks members iDroid needs", false);
         // The smallest first: what goes wrong with the archive shows in seconds, not after gigabytes.
         java.util.Collections.sort(plan, (x, y) -> Long.compare(x.compressedSize, y.compressedSize));

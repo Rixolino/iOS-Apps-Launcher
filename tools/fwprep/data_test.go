@@ -1090,7 +1090,7 @@ func TestPrepareDataMalformedManagedGlobalPrefs(t *testing.T) {
 		if err := os.WriteFile(path, bad, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := prepareData(root, "", false, "no"); err != nil {
+		if err := prepareData(root, "", false, "no", false); err != nil {
 			t.Fatalf("prepareData failed on malformed prefs %q: %v", bad, err)
 		}
 		if got, err := os.ReadFile(path); err != nil || string(got) != string(bad) {
@@ -1111,7 +1111,7 @@ func TestPrepareDataMalformedManagedGlobalPrefs(t *testing.T) {
 	if err := os.Mkdir(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareData(root, "", false, "no"); err == nil {
+	if err := prepareData(root, "", false, "no", false); err == nil {
 		t.Fatal("prepareData succeeded when .GlobalPreferences.plist is a directory")
 	} else if errors.Is(err, errMalformedManagedGlobalPrefs) {
 		t.Fatalf("I/O error was misclassified as malformed: %v", err)

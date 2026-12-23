@@ -1,0 +1,72 @@
+# Ispezione una tantum dell'IPSW iPhone14,7 27.2.1: membri, contenuti dei volumi
+# (System, OS cryptex, App cryptex) e pesi per directory, per ricavare il set minimo
+# di download per la modalità minimal. Solo dispatch manuale; nessun artefatto.
+name: Inspect IPSW
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+      - name: Build host fwprep
+        run: scripts/build-fwprep.sh host
+      - name: Download IPSW
+        run: |
+          if ! command -v aria2c >/dev/null; then
+            sudo apt-get update -q && sudo apt-get install -y -q aria2
+          fi
+          mkdir -p work/inspect
+          time aria2c -x 8 -s 8 -k 16M --file-allocation=none --max-tries=5 --retry-wait=3 \
+            --console-log-level=warn --summary-interval=0 \
+            -d work/inspect -o fw.ipsw \
+            "https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw"
+          ls -l work/inspect/fw.ipsw
+      - name: IPSW members by size
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          z = zipfile.ZipFile("work/inspect/fw.ipsw")
+          rows = [(i.file_size, i.compress_size, i.filename) for i in z.infolist()]
+          print(f"{'unpacked':>14} {'packed':>14}  member")
+          for size, comp, name in sorted(rows, reverse=True):
+              print(f"{size:14d} {comp:14d}  {name}")
+          print(f"members: {len(rows)}  total unpacked: {sum(r[0] for r in rows)}  total packed: {sum(r[1] for r in rows)}")
+          for want in ("141-10327-223.dmg.aea", "141-09773-235.dmg.aea", "141-08824-252.dmg"):
+              z.extract(want, "work/inspect")
+          PY
+          ls -l work/inspect/*.aea work/inspect/*.dmg
+      - name: Image listings
+        run: |
+          for img in work/inspect/141-10327-223.dmg.aea work/inspect/141-09773-235.dmg.aea work/inspect/141-08824-252.dmg; do
+            echo "===== $img (root) ====="
+            build/host/fwprep ls "$img" 2>&1 | head -60
+            echo "===== $img System/Library ====="
+            build/host/fwprep ls "$img" System/Library 2>&1 | head -80
+          done
+          echo "===== cryptex dyld cache dir ====="
+          build/host/fwprep ls work/inspect/141-09773-235.dmg.aea System/Library/Caches/com.apple.dyld 2>&1 | head -30
+      - name: Extract and measure per-directory sizes
+        run: |
+          build/host/fwprep extract work/inspect/141-10327-223.dmg.aea work/inspect/sys-root 2>&1 | tail -2
+          build/host/fwprep extract work/inspect/141-09773-235.dmg.aea work/inspect/cry-root 2>&1 | tail -2
+          build/host/fwprep extract work/inspect/141-08824-252.dmg work/inspect/app-root 2>&1 | tail -2
+          for d in sys-root cry-root app-root; do
+            echo "===== $d top-level (bytes) ====="
+            du -sb --apparent-size "work/inspect/$d"/* 2>/dev/null | sort -rn | head -25
+            echo "===== $d System/Library (bytes) ====="
+            du -sb --apparent-size "work/inspect/$d/System/Library"/* 2>/dev/null | sort -rn | head -30
+            echo "===== $d usr (bytes) ====="
+            du -sb --apparent-size "work/inspect/$d/usr"/* 2>/dev/null | sort -rn | head -15
+          done
+          df -h . | tail -1

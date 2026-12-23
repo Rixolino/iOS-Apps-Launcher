@@ -174,6 +174,33 @@
     <string name="ipa_no_space">Not enough storage: %1$s needed, %2$s free.</string>
     <string name="ipa_phone_only">Apps are installed on the iPhone or the iPad: switch to one in Settings first.</string>
     <string name="ipa_read_failed">Could not read %1$s.</string>
+    <!-- The iOS apps container (Settings > Apps): each app opens on its own, and can be pinned
+         on the Android home screen as a separate app (IosApps, AppShortcut). -->
+    <string name="apps_container">Installed iOS apps</string>
+    <string name="apps_builtin">Built-in iOS apps</string>
+    <string name="apps_builtin_detail">Built into iOS.</string>
+    <string name="apps_empty">No iOS apps yet. iOS shows its built-in apps after its first start; apps installed from IPAs appear here too.</string>
+    <string name="apps_open">Open</string>
+    <string name="apps_add_home">Add to Android home screen</string>
+    <string name="apps_shortcut">iOS apps</string>
+    <string name="apps_pin_failed">This launcher did not add the shortcut.</string>
+    <string name="apps_instantiate_failed">Cannot create this app\'s container.</string>
+    <string name="apps_screen_detail">Every iOS app in this device, integrated and installed. Opening one boots iOS straight into it; adding it to the home screen makes it launch like an Android app.</string>
+    <string name="apps_no_firmware">Set up iOS first: no firmware is installed on this device yet.</string>
+    <string name="apps_loading">Reading the apps…</string>
+    <string name="firmware_choice_card">Version to install</string>
+    <string name="firmware_minimal">Minimal (one app at a time)</string>
+    <string name="firmware_minimal_detail">Reads the IPSW by ranges and fetches only the blocks of the files a boot for one app needs; slim boot runs.</string>
+    <string name="firmware_downloads_card">What will be downloaded</string>
+    <string name="firmware_download_total">Total to download</string>
+    <string name="firmware_remote_fetched">≈9.9 GB fetched by ranges (measured)</string>
+    <string name="firmware_full_installs">Full install: everything, built-in apps included — about %1$s on this device.</string>
+    <string name="firmware_minimal_installs">Minimal install: shared cache (about 2.4 GB), frameworks and the minimal daemons only. Left out: built-in apps, App cryptex, linguistic data, preinstalled assets, watch faces, health and onboarding bundles (several GB of the full image).</string>
+    <string name="apps_slim">Slim mode: app only, minimal services</string>
+    <string name="apps_slim_open">Open (slim mode)</string>
+    <string name="apps_display_open">Open (display only)</string>
+    <string name="apps_framework_open">Open (frameworks only, no OS)</string>
+    <string name="apps_slim_detail">Boots iOS with only the essential daemons and the ones backed by Android hardware (screen, audio, camera, location, Wi-Fi, Bluetooth, battery, sensors), then opens the app directly — no Home Screen. Apps that need a missing service fail; their log says which.</string>
 
     <string name="pad_zoom_guest">Use two fingers in iPadOS</string>
     <string name="pad_zoom_panel">Use two fingers to zoom the iPad screen</string>

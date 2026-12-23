@@ -59,6 +59,17 @@ final class IpaPayload {
         return name.startsWith("._", slash + 1);
     }
 
+    /** The top-level strings of an app bundle's Info.plist, or null when unreadable. */
+    static Map<String, String> infoPlist(File app) {
+        File plist = new File(app, "Info.plist");
+        if (!plist.isFile() || plist.length() == 0 || plist.length() > MAX_INFO) return null;
+        try {
+            return read(Files.readAllBytes(plist.toPath()));
+        } catch (IOException | RuntimeException unreadable) {
+            return null;
+        }
+    }
+
     /** What the daemon would say about the app in `staging`, or null when it can install it. */
     static String check(File staging) {
         File payload = new File(staging, "Payload");

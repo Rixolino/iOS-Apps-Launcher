@@ -46,23 +46,26 @@ final class GuestFiles {
 
     private GuestFiles() { }
 
-    static void install(Context c, File root, boolean enableCamera, boolean enableSileo, boolean islandFill) {
+    static boolean install(Context c, File root, boolean enableCamera, boolean enableSileo, boolean islandFill,
+                           String profile) {
         Device device = Device.current(c);
         if (device == Device.MAC) {
             copyCached(c, "assets/audio-mac/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
             copyCached(c, "assets/daemons-mac/", new File(root, "usr/libexec"));
-            daemonJobs(c, root, false, null);
+            daemonJobs(c, root, false, null, "full");
             timeZone(root, device);
             registry(c, root);
-            return;
+            return true;
         }
         if (!device.ios()) {  // the daemons and the driver are built for iOS
             // fwprep's part of an update all the same: its daemon lists and the cache's code
             // patches for a root an older build prepared (iDroid's own jobs it leaves out there).
-            daemonJobs(c, root, false, null);
+            daemonJobs(c, root, false, null, "full");
             registry(c, root);
-            return;
+            return true;
         }
+        if ((device == Device.PHONE || device == Device.PAD) && !lifecycle(c, root, device)) return false;
+        if ((device == Device.PHONE || device == Device.PAD) && !hidPlugins(c, root, device)) return false;
         if (device == Device.PHONE) MicLink.prepare(c, root.getParentFile());
         copyCached(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copyCached(c, "assets/daemons/", new File(root, "usr/libexec"));
@@ -70,8 +73,8 @@ final class GuestFiles {
         appCryptex(c, root, device);
         // With the launch daemons of the bootstrap's packages where that setting is on: a
         // boot without it (off, or a safe boot) runs none of them.
-        daemonJobs(c, root, enableSileo && SileoBootstrap.isInstalled(root),
-                device == Device.PHONE ? (islandFill ? "yes" : "no") : null);
+        boolean jobsReady = daemonJobs(c, root, enableSileo && SileoBootstrap.isInstalled(root),
+                device == Device.PHONE ? (islandFill ? "yes" : "no") : null, profile);
         shallowFramebuffer(root);
         timeZone(root, device);
         registry(c, root);
@@ -87,6 +90,65 @@ final class GuestFiles {
             // Not to be tried again at every boot: Settings shows it off and downloads again.
             if (!SileoBootstrap.isInstalled(root)) SileoDownload.reject(downloads);
         }
+        return jobsReady;
+    }
+
+    // Older reduced installs omitted LifecyclePolicy. RunningBoard needs it to
+    // authorize a launch and create a foreground scene. Restore just that
+    // directory from the matching firmware before starting the guest.
+    private static boolean lifecycle(Context c, File root, Device device) {
+        File policy = new File(root, "System/Library/LifecyclePolicy");
+        if (new File(policy, "domains.plist").isFile() && new File(policy, "DomainAttributes").isDirectory())
+            return true;
+        File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
+        File log = new File(root.getParentFile(), "fwprep-lifecycle.log");
+        try {
+            Log.i(TAG, "Restoring firmware launch policies");
+            Process p = new ProcessBuilder(fwprep.getPath(), "lifecycle", "-root", root.getPath(),
+                    "-device", device.model, "-remote-ipsw", device.ipswUrl)
+                    .redirectErrorStream(true).redirectOutput(log).start();
+            if (!BootWait.exited(p, 1800)) {
+                p.destroy();
+                Log.e(TAG, "Launch policy restoration timed out: " + log);
+                return false;
+            }
+            if (p.exitValue() == 0) return true;
+            Log.e(TAG, "Launch policy restoration failed: " + log);
+        } catch (IOException e) {
+            Log.e(TAG, "Cannot restore launch policies", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return false;
+    }
+
+    // Older reduced installs omitted System/Library/HIDPlugins. Without its
+    // ServicePlugins bundle, backboardd never opens the touchscreen or button
+    // IOHIDEventService nodes and touch events have no HID input sink.
+    private static boolean hidPlugins(Context c, File root, Device device) {
+        File servicePlugins = new File(root, "System/Library/HIDPlugins/ServicePlugins");
+        String[] entries = servicePlugins.list();
+        if (servicePlugins.isDirectory() && entries != null && entries.length > 0) return true;
+        File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
+        File log = new File(root.getParentFile(), "fwprep-hidplugins.log");
+        try {
+            Log.i(TAG, "Restoring firmware HID service plugins");
+            Process p = new ProcessBuilder(fwprep.getPath(), "hidplugins", "-root", root.getPath(),
+                    "-device", device.model, "-remote-ipsw", device.ipswUrl)
+                    .redirectErrorStream(true).redirectOutput(log).start();
+            if (!BootWait.exited(p, 1800)) {
+                p.destroy();
+                Log.e(TAG, "HID service plugins restoration timed out: " + log);
+                return false;
+            }
+            if (p.exitValue() == 0) return true;
+            Log.e(TAG, "HID service plugins restoration failed: " + log);
+        } catch (IOException e) {
+            Log.e(TAG, "Cannot restore HID service plugins", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return false;
     }
 
     /**
@@ -430,18 +492,23 @@ final class GuestFiles {
      * a root needs (an older prune version, a missing stamp, iDroid's jobs, the guest daemons
      * present) and changes nothing where it is current, so it runs before every boot.
      */
-    private static void daemonJobs(Context c, File root, boolean packages, String islandFill) {
+    private static boolean daemonJobs(Context c, File root, boolean packages, String islandFill, String profile) {
         if (!new File(root, "System/Library/xpc/launchd.plist").exists()
-                && !new File(root, "System/Library/xpc/launchd.plist.orig").exists()) return;
+                && !new File(root, "System/Library/xpc/launchd.plist.orig").exists()) return false;
         try {
             File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
             if (!fwprep.exists()) {
                 Log.w(TAG, "no fwprep in this build: cannot register guest daemons");
-                return;
+                return false;
             }
             java.util.List<String> command = new java.util.ArrayList<>(
                     java.util.Arrays.asList(fwprep.getPath(), "job", "-root", root.getPath()));
             if (packages) command.add("-packages");
+            // Slim/display mode (Settings > Apps): only the essential (and, for slim, the
+            // Android-backed) daemons keep launchd jobs; the cache stamp differs, so
+            // toggling re-prunes from .orig.
+            if ("display".equals(profile)) command.add("-display");
+            else if ("slim".equals(profile)) command.add("-slim");
             if (islandFill != null) {
                 command.add("-island-fill");
                 command.add(islandFill);
@@ -450,13 +517,21 @@ final class GuestFiles {
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))
                     .start();
-            if (!BootWait.exited(p, 30)) p.destroy();
-            else if (p.exitValue() != 0) Log.w(TAG, "fwprep job failed (files/fwprep-job.log)");
+            if (!BootWait.exited(p, 30)) {
+                p.destroy();
+                return false;
+            }
+            if (p.exitValue() != 0) {
+                Log.w(TAG, "fwprep job failed (files/fwprep-job.log)");
+                return false;
+            }
+            return true;
         } catch (IOException e) {
             Log.w(TAG, "cannot register guest daemons", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+        return false;
     }
 
     /**

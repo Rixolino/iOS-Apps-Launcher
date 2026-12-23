@@ -19,7 +19,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v47\n"
+const launchdPruneVersion = "p1-2-v48\n"
 
 // Daemons backed by the App cryptex (141-08824-252.dmg). When a root lacks
 // private/preboot/Cryptexes/App (e.g. an older root booting offline before backfill, or a
@@ -581,6 +581,8 @@ var slimKeepLabels = map[string]bool{
 // or network daemons: the app is opened straight after boot, and anything needing more
 // belongs to slim or full mode. iDroid's own jobs are added after pruning and always stay.
 var displayKeepLabels = map[string]bool{
+	// SpringBoard requests launch images from this service during scene creation.
+	"com.apple.splashboard": true,
 	"com.apple.assistantd": true,
 	"com.apple.corespeechd": true,
 	"com.apple.backboardd":                 true,

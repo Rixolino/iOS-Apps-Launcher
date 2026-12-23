@@ -921,8 +921,21 @@ static void openIosApp(NSString *bundleId) {
       CFStringRef (*errorString)(int) = dlsym(sbs, "SBSApplicationLaunchingErrorString");
       NSString *detail = result && errorString ? (__bridge NSString *)errorString(result) : nil;
       openIosAppLog([NSString stringWithFormat:@"%@ SBS launch=%d %@", bundleId, result, detail ?: @""]);
+      if (!result) {
+        dlclose(sbs);
+        return;
+      }
+      if (result == 6) {
+        Boolean (*openSensitiveURL)(CFURLRef, Boolean) = dlsym(sbs, "SBSOpenSensitiveURLAndUnlock");
+        if (openSensitiveURL && [bundleId isEqualToString:@"com.apple.Maps"]) {
+          NSURL *url = [NSURL URLWithString:@"maps://"];
+          Boolean unlocked = openSensitiveURL((__bridge CFURLRef)url, true);
+          openIosAppLog([NSString stringWithFormat:@"%@ SBS unlockURL=maps:// ok=%d", bundleId, unlocked]);
+        }
+        dlclose(sbs);
+        return;
+      }
       dlclose(sbs);
-      if (!result || result == 6) return;
       sbsFailed = YES;
     }
     else dlclose(sbs);

@@ -547,7 +547,9 @@ public final class MainActivity extends Activity {
             boolean canOpen = ready || (!Kernel.bootedDisplay() && (Kernel.bootedSlim() || Kernel.bootedFramework()));
             if (canOpen && Installer.openApp(app, bundle)) {
                 accepted++;
-                if (accepted >= 3) break;
+                // In display mode SpringBoard handles a single launch transition; sending
+                // more commands while it runs triggers SBS launch=6 (in progress).
+                if (Kernel.bootedDisplay() || accepted >= 3) break;
             }
             try { Thread.sleep(accepted > 0 ? 2000 : 1000); } catch (InterruptedException e) { return; }
         }

@@ -64,6 +64,7 @@ final class GuestFiles {
             registry(c, root);
             return true;
         }
+        if ((device == Device.PHONE || device == Device.PAD) && !lifecycle(c, root, device)) return false;
         if (device == Device.PHONE) MicLink.prepare(c, root.getParentFile());
         copyCached(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copyCached(c, "assets/daemons/", new File(root, "usr/libexec"));
@@ -89,6 +90,35 @@ final class GuestFiles {
             if (!SileoBootstrap.isInstalled(root)) SileoDownload.reject(downloads);
         }
         return jobsReady;
+    }
+
+    // Older reduced installs omitted LifecyclePolicy. RunningBoard needs it to
+    // authorize a launch and create a foreground scene. Restore just that
+    // directory from the matching firmware before starting the guest.
+    private static boolean lifecycle(Context c, File root, Device device) {
+        File policy = new File(root, "System/Library/LifecyclePolicy");
+        if (new File(policy, "domains.plist").isFile() && new File(policy, "DomainAttributes").isDirectory())
+            return true;
+        File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
+        File log = new File(root.getParentFile(), "fwprep-lifecycle.log");
+        try {
+            Log.i(TAG, "Restoring firmware launch policies");
+            Process p = new ProcessBuilder(fwprep.getPath(), "lifecycle", "-root", root.getPath(),
+                    "-device", device.model, "-remote-ipsw", device.ipswUrl)
+                    .redirectErrorStream(true).redirectOutput(log).start();
+            if (!BootWait.exited(p, 1800)) {
+                p.destroy();
+                Log.e(TAG, "Launch policy restoration timed out: " + log);
+                return false;
+            }
+            if (p.exitValue() == 0) return true;
+            Log.e(TAG, "Launch policy restoration failed: " + log);
+        } catch (IOException e) {
+            Log.e(TAG, "Cannot restore launch policies", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return false;
     }
 
     /**

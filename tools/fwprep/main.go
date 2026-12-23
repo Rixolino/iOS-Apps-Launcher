@@ -40,6 +40,8 @@ func main() {
 	switch os.Args[1] {
 	case "install":
 		err = install(os.Args[2:])
+	case "lifecycle":
+		err = lifecycleCmd(os.Args[2:])
 	case "ls":
 		err = ls(os.Args[2:])
 	case "extract":
@@ -79,6 +81,7 @@ func main() {
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage: fwprep install -firmware DIR -root DIR -ikernel PATH [-device MODEL]
        fwprep ls IMAGE [PATH]
+       fwprep lifecycle -root DIR -device MODEL -remote-ipsw URL
        fwprep extract IMAGE DEST [PATH]
        fwprep dmg IMAGE DEST
        fwprep mac-apps HOME NAME.dmg

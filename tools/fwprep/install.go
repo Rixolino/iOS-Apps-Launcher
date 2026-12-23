@@ -138,7 +138,7 @@ func slimKeepEntry(dir, name string) bool {
 		return name == "Library" || name == "Cryptexes" || name == "Applications"
 	case "System/Library":
 		switch name {
-		case "Caches", "CoreServices", "Frameworks", "PrivateFrameworks", "xpc",
+		case "Caches", "CoreServices", "Frameworks", "PrivateFrameworks", "xpc", "LifecyclePolicy",
 			"LaunchDaemons", "LaunchAgents", "Sandbox", "Fonts", "TextInput", "Filesystems", "BackBoard":
 			return true
 		}

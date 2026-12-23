@@ -912,17 +912,23 @@ static void openIosApp(NSString *bundleId) {
   }
   // Ask SpringBoard to launch a scene by bundle identifier. A URL request can
   // succeed without a handler or a foreground scene, particularly at cold boot.
+  BOOL sbsFailed = NO;
   void *sbs = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
   if (sbs) {
     int (*launch)(CFStringRef, Boolean) = dlsym(sbs, "SBSLaunchApplicationWithIdentifier");
     if (launch) {
       int result = launch((__bridge CFStringRef)bundleId, false);
-      openIosAppLog([NSString stringWithFormat:@"%@ SBS launch=%d", bundleId, result]);
+      CFStringRef (*errorString)(int) = dlsym(sbs, "SBSApplicationLaunchingErrorString");
+      NSString *detail = result && errorString ? (__bridge NSString *)errorString(result) : nil;
+      openIosAppLog([NSString stringWithFormat:@"%@ SBS launch=%d %@", bundleId, result, detail ?: @""]);
       dlclose(sbs);
-      return;
+      if (!result) return;
+      sbsFailed = YES;
     }
-    dlclose(sbs);
+    else dlclose(sbs);
   }
+  BOOL urlOk = NO;
+  if (!sbsFailed) {
   dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
   LSApplicationWorkspace *ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
   BOOL ok = [ws respondsToSelector:@selector(openApplicationWithBundleID:)] && [ws openApplicationWithBundleID:bundleId];
@@ -947,7 +953,6 @@ static void openIosApp(NSString *bundleId) {
     if (scheme.length) break;
   }
   if (!scheme.length) scheme = privateScheme;
-  BOOL urlOk = NO;
   if (scheme.length) {
     NSURL *url = [NSURL URLWithString:[scheme stringByAppendingString:@"://"]];
     urlOk = [ws respondsToSelector:@selector(openSensitiveURL:withOptions:)]
@@ -955,11 +960,12 @@ static void openIosApp(NSString *bundleId) {
     if (!urlOk) {
       void *framework = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
       Boolean (*openSensitiveURL)(CFURLRef, Boolean) = framework ? dlsym(framework, "SBSOpenSensitiveURLAndUnlock") : NULL;
-      if (openSensitiveURL) { openSensitiveURL((__bridge CFURLRef)url, false); urlOk = YES; }
+      if (openSensitiveURL) urlOk = openSensitiveURL((__bridge CFURLRef)url, false);
     }
   }
   openIosAppLog([NSString stringWithFormat:@"%@ openURL scheme=%@ ok=%d", bundleId, scheme, urlOk]);
   if (urlOk) return;
+  }
   // Direct spawn fallback: FrontBoard's scene host is up in slim/display, and an app
   // process connects to backboardd itself at startup. Spawn it once per bundle (the
   // Android side retries the FIFO command for minutes; respawning would stack copies),

@@ -80,10 +80,10 @@ func adrpAdd(pc uint64, r uint32, addr uint64) (uint32, uint32) {
 // a prepared cache.
 var codePatches = []codePatch{
 
-	// Restore the layout invariant check on caches patched by version 13.
-	// An invalid transition must not be committed after the check fails.
-	{phone: true, addr: 0x226AD205C, expect: []uint32{branch(0x226AD205C, 0x226AD20B4)},
-		words: []uint32{0x370002C0}},
+	// On reduced boots the target layout can disappear before completion.
+	// Continue with the existing cleanup when the coordinator detects this.
+	{phone: true, addr: 0x226AD205C, expect: []uint32{0x370002C0},
+		words: []uint32{branch(0x226AD205C, 0x226AD20B4)}},
 	// UIKit resolves dictation synchronously while constructing keyboard views.
 	// On a reduced boot this can block SpringBoard in an XPC reply wait.
 	// Report dictation unavailable so keyboard setup can continue.
@@ -1409,7 +1409,7 @@ func patchCache(dir string) error {
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
 	watchCachePatchVersion = "2\n"       // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-14\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: SystemConfiguration null XPC reply; 12: avoid synchronous UIKit dictation lookup; 13: stale layout transition cleanup; 14: restore layout invariant
+	phoneCachePatchVersion = "phone-15\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: SystemConfiguration null XPC reply; 12: avoid synchronous UIKit dictation lookup; 13: stale layout transition cleanup; 14: restore layout invariant; 15: complete stale layout cleanup
 )
 
 func refreshCachePatches(root string) error {

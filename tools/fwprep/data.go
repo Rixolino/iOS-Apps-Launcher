@@ -821,3 +821,26 @@ func dataCmd(args []string) error {
 	clearSetAside(*root)
 	return nil
 }
+
+// seedSetupDone sets only the Setup Assistant's "already run" keys, keeping the
+// rest of the file (language and locale included).
+func seedSetupDone(root string) error {
+	path := filepath.Join(root, "private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist")
+	prefs := map[string]any{}
+	raw, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err == nil {
+		if _, err := plist.Unmarshal(raw, &prefs); err != nil {
+			return err
+		}
+	}
+	for k, v := range map[string]any{
+		"SetupDone": true, "SetupFinishedAllSteps": true, "SetupState": "SetupUsingAssistant",
+		"SetupVersion": 11, "ForceNoBuddy": true, "setupMigratorVersion": 13,
+	} {
+		prefs[k] = v
+	}
+	return writePlist(path, prefs)
+}

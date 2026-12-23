@@ -1308,6 +1308,11 @@ func jobCmd(args []string) (result error) {
 		if err := seedManagedGlobalPrefs(*root, false); err != nil {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot set managed global preferences: %v\n", err)
 		}
+		// Data migrators rewrite com.apple.purplebuddy, and prepareData only runs at
+		// install: without this a later boot can open Setup ("Hello") again.
+		if err := seedSetupDone(*root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot mark Setup as done: %v\n", err)
+		}
 	}
 	if err := ensureOwnJobs(*root); err != nil {
 		return err

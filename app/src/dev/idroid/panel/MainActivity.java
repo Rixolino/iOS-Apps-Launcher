@@ -534,11 +534,11 @@ public final class MainActivity extends Activity {
      * slim mode: SpringBoard never runs to send it.
      */
     private void launchSlimApp(android.content.Context app, String bundle) {
-        // Retry only until the guest FIFO accepts the launch request.
-        // Repeated opens can overlap SpringBoard scene transitions.
-        for (int i = 0; i < 90 && !isDestroyed() && bundle.equals(pendingApp); i++) {
-            if (Installer.openApp(app, bundle)) break;
-            try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
+        // Display mode keeps SpringBoard running. Wait for its startup signal
+        // before asking FrontBoard to transition to an application scene.
+        for (int i = 0; i < 180 && !isDestroyed() && bundle.equals(pendingApp); i++) {
+            if (HomeReady.isSince(app, 0) && Installer.openApp(app, bundle)) break;
+            try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
         }
         if (bundle.equals(pendingApp)) pendingApp = null;
     }

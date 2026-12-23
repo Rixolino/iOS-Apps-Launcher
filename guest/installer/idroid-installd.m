@@ -910,6 +910,19 @@ static void openIosApp(NSString *bundleId) {
     BOOL ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-';
     if (!ok) return;
   }
+  // Ask SpringBoard to launch a scene by bundle identifier. A URL request can
+  // succeed without a handler or a foreground scene, particularly at cold boot.
+  void *sbs = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
+  if (sbs) {
+    int (*launch)(CFStringRef, Boolean) = dlsym(sbs, "SBSLaunchApplicationWithIdentifier");
+    if (launch) {
+      int result = launch((__bridge CFStringRef)bundleId, false);
+      openIosAppLog([NSString stringWithFormat:@"%@ SBS launch=%d", bundleId, result]);
+      dlclose(sbs);
+      return;
+    }
+    dlclose(sbs);
+  }
   dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
   LSApplicationWorkspace *ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
   BOOL ok = [ws respondsToSelector:@selector(openApplicationWithBundleID:)] && [ws openApplicationWithBundleID:bundleId];

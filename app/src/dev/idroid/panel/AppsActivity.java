@@ -4,7 +4,6 @@ package dev.idroid.panel;
 
 import android.app.Activity;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
@@ -93,7 +92,7 @@ public final class AppsActivity extends Activity {
         r.setOnLongClickListener(v -> { menu(e); return true; });
         ImageView icon = new ImageView(this);
         Bitmap bitmap = e.icon != null && e.icon.isFile()
-                ? BitmapFactory.decodeFile(e.icon.getPath()) : null;
+                ? AppIcons.load(e.icon) : null;
         if (bitmap != null && bitmap.getWidth() > 0) {
             if (bitmap.getWidth() != 96 || bitmap.getHeight() != 96)
                 bitmap = Bitmap.createScaledBitmap(bitmap, 96, 96, true);

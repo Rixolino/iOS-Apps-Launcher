@@ -65,6 +65,7 @@ final class GuestFiles {
             return true;
         }
         if ((device == Device.PHONE || device == Device.PAD) && !lifecycle(c, root, device)) return false;
+        if ((device == Device.PHONE || device == Device.PAD) && !hidPlugins(c, root, device)) return false;
         if (device == Device.PHONE) MicLink.prepare(c, root.getParentFile());
         copyCached(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copyCached(c, "assets/daemons/", new File(root, "usr/libexec"));
@@ -115,6 +116,35 @@ final class GuestFiles {
             Log.e(TAG, "Launch policy restoration failed: " + log);
         } catch (IOException e) {
             Log.e(TAG, "Cannot restore launch policies", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return false;
+    }
+
+    // Older reduced installs omitted System/Library/HIDPlugins. Without its
+    // ServicePlugins bundle, backboardd never opens the touchscreen or button
+    // IOHIDEventService nodes and touch events have no HID input sink.
+    private static boolean hidPlugins(Context c, File root, Device device) {
+        File servicePlugins = new File(root, "System/Library/HIDPlugins/ServicePlugins");
+        String[] entries = servicePlugins.list();
+        if (servicePlugins.isDirectory() && entries != null && entries.length > 0) return true;
+        File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
+        File log = new File(root.getParentFile(), "fwprep-hidplugins.log");
+        try {
+            Log.i(TAG, "Restoring firmware HID service plugins");
+            Process p = new ProcessBuilder(fwprep.getPath(), "hidplugins", "-root", root.getPath(),
+                    "-device", device.model, "-remote-ipsw", device.ipswUrl)
+                    .redirectErrorStream(true).redirectOutput(log).start();
+            if (!BootWait.exited(p, 1800)) {
+                p.destroy();
+                Log.e(TAG, "HID service plugins restoration timed out: " + log);
+                return false;
+            }
+            if (p.exitValue() == 0) return true;
+            Log.e(TAG, "HID service plugins restoration failed: " + log);
+        } catch (IOException e) {
+            Log.e(TAG, "Cannot restore HID service plugins", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

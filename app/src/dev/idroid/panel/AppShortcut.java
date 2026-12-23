@@ -7,7 +7,6 @@ import android.content.Intent;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 
@@ -93,7 +92,7 @@ final class AppShortcut {
         ShortcutManager manager = c.getSystemService(ShortcutManager.class);
         Icon icon = null;
         if (e.icon != null && e.icon.isFile()) {
-            Bitmap bitmap = BitmapFactory.decodeFile(e.icon.getPath());
+            Bitmap bitmap = AppIcons.load(e.icon);
             if (bitmap != null && bitmap.getWidth() > 0 && bitmap.getHeight() > 0) {
                 int size = 192;
                 if (bitmap.getWidth() != size || bitmap.getHeight() != size)

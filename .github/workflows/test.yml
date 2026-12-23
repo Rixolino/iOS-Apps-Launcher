@@ -196,7 +196,7 @@ jobs:
             app/src/dev/idroid/panel/FirmwareConnections.java tests/host/FirmwareConnectionsTest.java \
             app/src/dev/idroid/panel/IpaPayload.java app/src/dev/idroid/panel/IpaSpace.java \
             tests/host/IpaSpaceTest.java tests/host/IpaPayloadTest.java \
-            app/src/dev/idroid/panel/IosApps.java tests/android/IosAppsTest.java \
+            app/src/dev/idroid/panel/IosApps.java tests/android/IosAppsTest.java app/src/dev/idroid/panel/CgbiPng.java tests/android/CgbiPngTest.java \
             app/src/dev/idroid/panel/InstallJobs.java tests/host/InstallJobsTest.java \
             app/src/dev/idroid/panel/MotionAxes.java tests/host/MotionAxesTest.java \
             app/src/dev/idroid/panel/BundleAssets.java tests/host/BundleAssetsTest.java \
@@ -224,7 +224,7 @@ jobs:
           for cls in SileoBootstrapTest PhoneDisplayTest PosterCacheTest MacDesktopTest ScrollPacingTest MacKeyMapTest \
                      ExternalTrackpadTest AvcProtocolTest BluetoothDiscoveryTest BluetoothAttributesTest \
                      BluetoothSinkTest TorchLinkTest FirmwareChunkLogTest \
-                     FirmwareConnectionsTest IpaSpaceTest IpaPayloadTest IosAppsTest \
+                     FirmwareConnectionsTest IpaSpaceTest IpaPayloadTest IosAppsTest CgbiPngTest \
                      InstallJobsTest MotionAxesTest BundleAssetsTest FirmwareRangeTest PanelOutboxTest PanelOutputTest \
                      VolumeKeysTest OrientationLockSyncTest IosFileTreeTest SendToAndroidStateTest FirmwareStagingTest \
                      AppCrashesTest \

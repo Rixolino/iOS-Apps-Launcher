@@ -164,6 +164,7 @@ func TestSlimKeepEntry(t *testing.T) {
 		{"System/Library", "Frameworks"}, {"System/Library", "PrivateFrameworks"},
 		{"System/Library", "CoreServices"}, {"System/Library", "xpc"},
 		{"System/Library", "LifecyclePolicy"}, {"System/Library/LifecyclePolicy", "DomainAttributes"},
+		{"System/Library", "HIDPlugins"}, {"System/Library/HIDPlugins", "ServicePlugins"},
 		{"System/Library", "LaunchDaemons"}, {"System/Library", "Sandbox"},
 		{"System/Library", "TextInput"}, {"System/Library", "Filesystems"}, {"System/Library", "BackBoard"},
 		{"System/Library/Caches", "com.apple.dyld"},

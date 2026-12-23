@@ -487,10 +487,14 @@ public final class MainActivity extends Activity {
         pendingApp = bundle;
         // Coming from a slim boot: a normal open wants the whole system back first
         // (the restart recreates this activity, which asks again with the same intent).
-        if (Kernel.bootedSlim() || Kernel.bootedFramework()) {
-            getSharedPreferences("panel", MODE_PRIVATE).edit()
-                    .putBoolean(SettingsActivity.APPS_SLIM, false)
-                    .putBoolean(SettingsActivity.APPS_DISPLAY, false).apply();
+        // The reduced profile is also cleared when iOS is off: a preference left by an
+        // earlier slim/display launch would otherwise shape this boot, and a slim boot
+        // never reports home-ready.
+        boolean restore = Kernel.bootedSlim() || Kernel.bootedFramework();
+        getSharedPreferences("panel", MODE_PRIVATE).edit()
+                .putBoolean(SettingsActivity.APPS_SLIM, false)
+                .putBoolean(SettingsActivity.APPS_DISPLAY, false).apply();
+        if (restore) {
             final android.content.Context app = getApplicationContext();
             new Thread(() -> Kernel.restartPhone(app), "slim restore").start();
             return;
@@ -509,7 +513,7 @@ public final class MainActivity extends Activity {
         android.graphics.Bitmap icon = null;
         String path = intent.getStringExtra(AppShortcut.EXTRA_ICON);
         if (path != null) {
-            icon = android.graphics.BitmapFactory.decodeFile(path);
+            icon = AppIcons.load(new java.io.File(path));
             if (icon != null && icon.getWidth() > 0 && (icon.getWidth() != 144 || icon.getHeight() != 144))
                 icon = android.graphics.Bitmap.createScaledBitmap(icon, 144, 144, true);
         }
@@ -529,16 +533,23 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Slim launch: retry Installer.openApp until the guest installer accepts it a few
-     * times (backboardd/FrontBoard may not be up on the first tries). No home-ready in
-     * slim mode: SpringBoard never runs to send it.
+     * Slim/display launch: retry Installer.openApp until the app is likely up.
+     * Display mode keeps SpringBoard running, so wait for its home-ready signal
+     * before asking it to transition to the app scene. A successful FIFO write only
+     * means idroid-installd received the command, not that FrontBoard created the
+     * scene, so keep retrying a few times after the first accepted command.
      */
     private void launchSlimApp(android.content.Context app, String bundle) {
-        // Display mode keeps SpringBoard running. Wait for its startup signal
-        // before asking FrontBoard to transition to an application scene.
+        int accepted = 0;
         for (int i = 0; i < 180 && !isDestroyed() && bundle.equals(pendingApp); i++) {
-            if (HomeReady.isSince(app, 0) && Installer.openApp(app, bundle)) break;
-            try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
+            boolean ready = HomeReady.isSince(app, 0);
+            // Framework-only boots have no SpringBoard/home-ready; slim/display boots do.
+            boolean canOpen = ready || (!Kernel.bootedDisplay() && (Kernel.bootedSlim() || Kernel.bootedFramework()));
+            if (canOpen && Installer.openApp(app, bundle)) {
+                accepted++;
+                if (accepted >= 3) break;
+            }
+            try { Thread.sleep(accepted > 0 ? 2000 : 1000); } catch (InterruptedException e) { return; }
         }
         if (bundle.equals(pendingApp)) pendingApp = null;
     }

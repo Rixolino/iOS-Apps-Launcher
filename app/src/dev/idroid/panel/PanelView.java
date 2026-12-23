@@ -1582,6 +1582,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     @Override
     public void onConnection(PanelLink source, int connection) {
+        android.util.Log.i("iDroid", "panel connection: " + connection);
         boolean isConnected = connection != 0;
         ReadyRedraw previous, next;
         synchronized (lock) {
@@ -1628,6 +1629,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** Whether iOS's Home Screen is up, its boot screen gone (HomeReady). Any thread. */
     void onReady(boolean isReady, long markerStamp) {
+        android.util.Log.i("iDroid", "panel home ready: " + isReady);
         boolean respringResync = false;
         synchronized (lock) {
             long now = SystemClock.uptimeMillis();

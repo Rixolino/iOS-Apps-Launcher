@@ -1235,6 +1235,7 @@ public final class MainActivity extends Activity {
                         if (!startLink.stopped()) homeReady.start();
                     }
                 }
+                android.util.Log.i("iDroid", "panel readers attached");
                 BackgroundService.start(app);
             }
             // The Mac has no SendToAndroid poller. Refresh Android's cached roots after repair.

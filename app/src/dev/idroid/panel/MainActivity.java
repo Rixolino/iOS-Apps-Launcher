@@ -1210,6 +1210,10 @@ public final class MainActivity extends Activity {
             getSystemService(android.hardware.input.InputManager.class).registerInputDeviceListener(inputDevices, volumeHandler);
             inputDevicesChanged();
         }
+        // Link readers reconnect until the guest is ready. Start them independently
+        // of the boot lock and optional service initialization.
+        startLink.start(PanelLink.socketPath(app));
+        startSound.start(app, AudioLink.socketPath(app));
         new Thread(() -> {  // (it looks for a running system at its panel socket first)
             boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
             BootStats previous = Kernel.stats;
@@ -1226,8 +1230,6 @@ public final class MainActivity extends Activity {
                 // Attach the panel before starting optional Android services.
                 BootStats current = Kernel.stats;
                 panel.observe(startLink, current, previous != current);
-                startLink.start(PanelLink.socketPath(app));
-                startSound.start(app, AudioLink.socketPath(app));
                 if (homeReady != null) {
                     synchronized (homeReady) {
                         if (!startLink.stopped()) homeReady.start();

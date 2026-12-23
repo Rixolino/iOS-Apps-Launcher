@@ -335,6 +335,10 @@ void* touch_main(void* arg) {
       break;
     }
     if (InputSink sink = g_sink.load()) sink(in);
+    else if (in.kind == Input::kTouch && in.b == 0) {
+      static std::atomic<bool> reported{false};
+      if (!reported.exchange(true)) logf("ikernel: touch received without HID input sink");
+    }
   }
   Input ended{};
   ended.kind = Input::kDisconnected;

@@ -4554,6 +4554,14 @@ void input_from_host(const hostlink::Input& in) {
   if (in.kind == hostlink::Input::kTouch || in.kind == hostlink::Input::kTrackpad) {
     HidService* d = in.kind == hostlink::Input::kTouch
                         ? hid_service_for(kUsagePageDigitizer, kUsageTouchScreen) : nullptr;
+    if (in.kind == hostlink::Input::kTouch && in.b == 0) {
+      static int last_state = -1;
+      const int state = !d ? 0 : !d->queue ? 1 : !d->notify_port ? 2 : 3;
+      if (state != last_state) {
+        last_state = state;
+        logf("ikernel: touch HID state %d (0 absent, 1 unmapped, 2 no notification, 3 ready)", state);
+      }
+    }
     if (d) {
       if (!d->queue || !d->notify_port || in.a >= 5) return;
       auto& f = g_fingers[in.a];

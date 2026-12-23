@@ -87,6 +87,13 @@ final class Kernel {
         return new File(home(c), "root/sbin/launchd").exists();
     }
 
+    // Wi-Fi backend initialization can wait on Android services. Keep it outside
+    // the boot lock so panel and audio links can attach immediately.
+    private static void startWifiAsync(Context c) {
+        Context app = c.getApplicationContext();
+        new Thread(() -> WifiLink.start(app), "wifi boot").start();
+    }
+
     /** Boots iOS unless it is running already (from this or an earlier app process). */
     static synchronized State boot(Context c) {
         if (shuttingDown) return State.FAILED;
@@ -116,7 +123,7 @@ final class Kernel {
     private static State boot(Context c, boolean safe) {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         if (process != null && process.isAlive()) {
-            if (Device.current(c).wifiBridge()) WifiLink.start(c);
+            if (Device.current(c).wifiBridge()) startWifiAsync(c);
             return State.RUNNING;
         }
         gpuRequired = false;
@@ -142,7 +149,7 @@ final class Kernel {
                 synchronized (bootLock) {
                     reattachBoot = ++generation;
                 }
-                WifiLink.start(c);
+                startWifiAsync(c);
                 watchReattached(c.getApplicationContext(), new File(home(c), "ikernel.reboot"), reattachBoot);
             }
             return State.RUNNING;
@@ -383,7 +390,7 @@ final class Kernel {
             BatteryLink.poke();
             TorchLink.poke();
             if (device.wifiBridge()) {
-                WifiLink.start(c);
+                startWifiAsync(c);
                 WifiLink.poke();
             }
             watchEnd(c.getApplicationContext(), process, ended, thisBoot);

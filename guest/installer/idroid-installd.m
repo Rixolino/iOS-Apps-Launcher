@@ -903,6 +903,27 @@ static void openIosAppLog(NSString *line) {
   [handle closeFile];
 }
 
+static NSString *firstUrlSchemeForBundle(NSString *bundleId) {
+  dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
+  LSApplicationProxy *proxy = [NSClassFromString(@"LSApplicationProxy") applicationProxyForIdentifier:bundleId];
+  NSString *plistPath = [proxy.bundleURL.path stringByAppendingPathComponent:@"Info.plist"];
+  NSDictionary *info = plistPath.length ? [NSDictionary dictionaryWithContentsOfFile:plistPath] : nil;
+  NSString *scheme = nil, *privateScheme = nil;
+  for (id type in info[@"CFBundleURLTypes"]) {
+    id schemes = [type objectForKey:@"CFBundleURLSchemes"];
+    if (![schemes isKindOfClass:NSArray.class]) continue;
+    for (id s in schemes) {
+      if (![s isKindOfClass:NSString.class] || ![(NSString *)s length]) continue;
+      // Public schemes (maps://) cold-launch the app; x- private ones (x-maps-reopen://)
+      // only bring a running instance forward, so they are the fallback, not the first pick.
+      if ([(NSString *)s hasPrefix:@"x-"] || [(NSString *)s hasPrefix:@"X-"]) { if (!privateScheme) privateScheme = s; }
+      else if (!scheme) scheme = s;
+    }
+    if (scheme.length) break;
+  }
+  return scheme.length ? scheme : privateScheme;
+}
+
 static void openIosApp(NSString *bundleId) {
   if (!bundleId.length || bundleId.length > 255) return;
   for (NSUInteger i = 0; i < bundleId.length; i++) {
@@ -927,10 +948,11 @@ static void openIosApp(NSString *bundleId) {
       }
       if (result == 6) {
         Boolean (*openSensitiveURL)(CFURLRef, Boolean) = dlsym(sbs, "SBSOpenSensitiveURLAndUnlock");
-        if (openSensitiveURL && [bundleId isEqualToString:@"com.apple.Maps"]) {
-          NSURL *url = [NSURL URLWithString:@"maps://"];
+        NSString *scheme = openSensitiveURL ? firstUrlSchemeForBundle(bundleId) : nil;
+        if (openSensitiveURL && scheme.length) {
+          NSURL *url = [NSURL URLWithString:[scheme stringByAppendingString:@"://"]];
           Boolean unlocked = openSensitiveURL((__bridge CFURLRef)url, true);
-          openIosAppLog([NSString stringWithFormat:@"%@ SBS unlockURL=maps:// ok=%d", bundleId, unlocked]);
+          openIosAppLog([NSString stringWithFormat:@"%@ SBS unlockURL=%@:// ok=%d", bundleId, scheme, unlocked]);
         }
         dlclose(sbs);
         return;

@@ -666,6 +666,10 @@ final class Kernel {
         return bootedSlim;
     }
 
+    static boolean bootedDisplay() {
+        return bootedDisplay;
+    }
+
     /** Whether the system now running is frameworks-only (the app's executable alone, no launchd). */
     static boolean bootedFramework() {
         return bootedFramework;
